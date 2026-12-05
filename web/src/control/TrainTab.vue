@@ -13,7 +13,7 @@
 import {computed, ref, shallowRef, toRef, watch} from 'vue';
 import {api, messageOf} from '../common/api';
 import {isoWhen, plural, thousands} from '../common/format';
-import type {ActionName, ActionOptions, ActionState, Activity, BrainLabels, CutterFamilies, Job, JobProgress as Progress,
+import type {ActionName, ActionOptions, ActionState, Activity, BrainLabels, CutterFamilies, Job, JobProgress as Progress, LogChunk,
   ModelRole, ModelVersion, PanelStatus, PipelineAction, TrainingStart, TrainSettingsAction, TrainSettingsPayload} from '../common/panel-types';
 import ActionList from './ActionList.vue';
 import {useBrainChoices} from './brain-choices';
@@ -223,6 +223,32 @@ watch(section, (value) => {
     });
   }
 }, {immediate: true});
+/** While the web process predates the relative score, the job log can still supply it. Read only after a new epoch. */
+const brainLogKey = computed(() => {
+  const value = job.value;
+  if (section.value !== 'brain' || value?.action !== 'train_brain') return '';
+  const points = Object.values(value.progress.curves ?? {}).flatMap((curve) => curve.points);
+  if (!points.length || points.some((point) => point.val_relative_error_pct !== undefined)) return '';
+  return `${value.id}:${points.length}`;
+});
+const brainLogScores = shallowRef<{id: string; scores: Map<string, number>} | null>(null);
+watch(brainLogKey, async (key, _previous, onCleanup) => {
+  const id = job.value?.id;
+  if (!key || !id) return;
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
+  try {
+    const log = await api<LogChunk>(`/api/panel/job/${id}/log?offset=0`);
+    const previous = brainLogScores.value;
+    const scores = new Map(previous?.id === id ? previous.scores : undefined);
+    for (const match of log.text.matchAll(/^(brain_s[0-2]) epoch (\d+)\/\d+[^\r\n]*\bval_relative_error_pct (\d+(?:\.\d+)?)\b/gm)) {
+      scores.set(`${match[1]}:${match[2]}`, Number(match[3]));
+    }
+    if (!cancelled) brainLogScores.value = {id, scores};
+  } catch {
+    // The ordinary progress response still supplies the other curves.
+  }
+}, {immediate: true});
 /** The curves of a training: while it runs (a placeholder before the first epoch), or of the last one if it has any. */
 const charted = computed((): {progress: Progress; running: boolean} | null => {
   // A training started from a terminal: the server reads its progress from data/logs/train-<run>.log.
@@ -231,8 +257,20 @@ const charted = computed((): {progress: Progress; running: boolean} | null => {
   const value = job.value;
   if (value === null || !CHARTED_ACTIONS.includes(value.action)) return null;
   const curves = value.progress.curves ?? {};
-  const shown = value.state === 'running' || Object.values(curves).some((curve) => Boolean(curve?.points.length));
-  return shown ? {progress: value.progress, running: value.state === 'running'} : null;
+  const running = value.state === 'running';
+  if (!running && !Object.values(curves).some((curve) => curve.points.length)) return null;
+  const fallback = brainLogScores.value;
+  if (!brainLogKey.value || fallback?.id !== value.id || !fallback.scores.size) return {progress: value.progress, running};
+  const updated = {...curves};
+  for (const seed of ['brain_s0', 'brain_s1', 'brain_s2'] as const) {
+    const curve = curves[seed];
+    if (!curve) continue;
+    updated[seed] = {...curve, points: curve.points.map((point) => {
+      const score = fallback.scores.get(`${seed}:${point.epoch}`);
+      return score === undefined ? point : {...point, val_relative_error_pct: score};
+    })};
+  }
+  return {progress: {...value.progress, curves: updated}, running};
 });
 /** What every dashcam drive with its logs read, each whole, gives the brain
  * today (his speed, the blocks of Speed review as its corrections), asked when its section opens and when a training of it ends (about 10 s on the server:
@@ -448,7 +486,7 @@ const numbers = computed(() => {
     <TrainingCharts v-if="charted?.running" :progress="charted.progress" :running="true"/>
     <details v-else-if="charted" class="latest-row curves-row" open>
       <summary><span class="latest-what"><span class="latest-name">Curves of the last training</span>
-        <span class="latest-text">{{ section === 'brain' ? 'km/h off' : 'recall' }} and loss, epoch by epoch</span></span><span class="latest-chev" aria-hidden="true">›</span></summary>
+        <span class="latest-text">{{ section === 'brain' ? 'Validation' : 'Recall' }} and loss, epoch by epoch</span></span><span class="latest-chev" aria-hidden="true">›</span></summary>
       <TrainingCharts :progress="charted.progress" :running="false"/>
     </details>
 
