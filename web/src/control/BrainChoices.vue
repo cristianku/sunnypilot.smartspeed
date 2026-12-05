@@ -34,7 +34,7 @@ function flip(key: Switch): void {
       <Segmented v-model="choices.pool" :options="POOL_OPTIONS" label="The picture’s features: Grid keeps where things are, Mean only what is in it"/></span>
     <span class="bc-pick" :title="choices.numberNote"><span>Number</span>
       <Segmented v-model="choices.numberPath" :options="NUMBER_PATH_OPTIONS" label="The number in force: Bell, as a bell around it; Class, on its class alone"/></span>
-    <span class="bc-pick" title="Best on validation keeps the epoch with the lowest error averaged by place."><span>Keep</span>
+    <span class="bc-pick" title="Best on validation keeps the epoch with the lowest relative speed error averaged by place. If all answers are below 10 km/h, it uses km/h error instead."><span>Keep</span>
       <Segmented v-model="choices.keep" :options="KEEP_OPTIONS" label="Keep: best on validation or last epoch"/></span>
     <span class="bc-pick" title="Give rare combinations of sign state, road type and lead car more weight in the speed loss."><span>Balance</span>
       <Segmented v-model="choices.balance" :options="BALANCE_OPTIONS" label="Balance: off or by situation"/></span>

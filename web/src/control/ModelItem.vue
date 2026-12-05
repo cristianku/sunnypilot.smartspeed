@@ -32,6 +32,8 @@ const brain = computed(() => props.version.role === 'brain' ? props.version : nu
 /** The situation measure on test: of its training (since 18 Nov 2026), else of its replay (Models › brain › Replay). */
 const situation = computed(() => brain.value?.situation?.test ?? brain.value?.replay?.test?.situation ?? null);
 const replayTest = computed(() => brain.value?.replay?.test ?? null);
+const relativeError = computed(() => situation.value?.mean_relative_error_by_place_pct ?? replayTest.value?.situation.mean_relative_error_by_place_pct);
+const lowSpeedError = computed(() => situation.value?.low_speed_mean_error_kph ?? replayTest.value?.situation.low_speed_mean_error_kph);
 /** Around the entries of ramps and merges on test: the brain's speed minus yours, in km/h. */
 function entryText(kind: string): string {
   const found = situation.value?.entries?.[kind];
@@ -293,6 +295,8 @@ const noOtherOnTest = computed(() => decider.value?.test?.other_road_support ===
         <details class="model-more"><summary>Details</summary>
         <dl class="model-facts">
           <div><dt>Off on average</dt><dd>{{ brain.test.mean_error_kph?.toFixed(1) ?? '–' }} km/h</dd></div>
+          <div v-if="relativeError != null"><dt title="Symmetric percentage error, averaged by place, on answers of at least 10 km/h">Relative error</dt><dd>{{ relativeError.toFixed(1) }}%</dd></div>
+          <div v-if="lowSpeedError != null"><dt title="Mean absolute error on moving answers below 10 km/h; stops are counted separately">Low-speed error</dt><dd>{{ lowSpeedError.toFixed(1) }} km/h</dd></div>
           <div><dt>On validation</dt><dd>{{ pct(brain.validation?.right) }}</dd></div>
           <div v-if="brain.test_no_map"><dt title="The same test frames with no map at all, as past a border with no map downloaded: what is left of it without the map">Off without the map</dt><dd>{{ brain.test_no_map.mean_error_kph?.toFixed(1) ?? '–' }} km/h</dd></div>
           <template v-if="situation">
@@ -313,7 +317,8 @@ const noOtherOnTest = computed(() => decider.value?.test?.other_road_support ===
           <div v-if="brain.stand"><dt title="Trained to say 0 km/h where the car stood (Stand still, #117 step B). On test: of the seconds you stood, how many it said 0; of those you drove, how many it said 0 (a stop where you drove). Publish refuses it until the car’s code reads that 0">Stand still</dt><dd>{{
             brain.stand_measure?.test ? 'Says 0 on ' + (brain.stand_measure.test.stopped_said_0 == null ? '–' : pct(brain.stand_measure.test.stopped_said_0)) + ' of ' + brain.stand_measure.test.stopped + ' s stopped, on '
               + (brain.stand_measure.test.moving_said_0 == null ? '–' : pct(brain.stand_measure.test.moving_said_0)) + ' of ' + brain.stand_measure.test.moving + ' s moving' : 'On' }}</dd></div>
-          <div v-if="brain.kept"><dt title="Epoch used for the saved weights and final measures">Kept epoch</dt><dd>{{ brain.kept.epoch + 1 }}<template v-if="brain.kept.validation_error_by_place_kph != null"> · {{ brain.kept.validation_error_by_place_kph.toFixed(1) }} km/h off by place on validation</template></dd></div>
+          <div v-if="brain.kept"><dt title="Epoch used for the saved weights and final measures">Kept epoch</dt><dd>{{ brain.kept.epoch + 1 }}<template v-if="brain.kept.validation_relative_error_by_place_pct != null"> · {{ brain.kept.validation_relative_error_by_place_pct.toFixed(1) }}% relative error on validation</template><template v-else-if="brain.kept.validation_error_by_place_kph != null"> · {{ brain.kept.validation_error_by_place_kph.toFixed(1) }} km/h off by place on validation</template></dd></div>
+          <div v-if="brain.speed_loss"><dt title="The speed loss adds the expected symmetric relative error for answers at or above this speed">Speed loss</dt><dd>Cross-entropy + relative error from {{ brain.speed_loss.relative_min_kph }} km/h</dd></div>
           <div><dt title="How the number of the sign in force reaches the speed it says: as a bell around the number, or on the number’s class alone, as every brain trained before 16 Nov 2026">Number’s path</dt><dd>{{ brain.number_path === 'bell' ? 'A bell around the number' : 'Its class alone' }}</dd></div>
           <div><dt title="Whether the frames it trained on had a limit with a plate of hours">Hours plates</dt><dd>{{ brain.hours ? 'Reads them and their hours' : brain.plates ? 'Reads them' : 'Does not read them' }}</dd></div>
           <div><dt title="Whether the frames it trained on had a limit valid only on a wet road">Wet plates</dt><dd>{{ brain.wet ? 'Reads them' : 'Does not read them' }}</dd></div>

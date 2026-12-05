@@ -69,6 +69,10 @@ class, a hard answer would cost 52 for 53 as much as 52 for 120, and a speed off
 bell a near speed is a small error, so the network learns the order of the speeds; the car still decodes by argmax. A frame
 of weight 0 adds nothing, whatever its answer says.
 
+For a target of at least 10 km/h, the speed loss also charges the expected symmetric relative error over the predicted
+classes. The same 10 km/h miss costs more at city speeds than on a motorway. Low-speed and standstill targets keep the
+original classification loss.
+
 The number goes straight to the answer too. As one value among the GRU's inputs it hardly reached the answer: with the
 numbers swapped in training (5 Nov 2026) the answer moved on almost no frame when the number changed, and on few even with
 one constant picture in place of the road. What `number` is in the formula at the top is the brain's number path (NUMBER_PATHS),
@@ -161,6 +165,8 @@ def applicability_columns(groups) -> int:
     raise ValueError('whose road a sign is of is asked of the slots of sign_slots (or the columns of sign_boxes): '
                      'one must be among the groups')
 SPEED_SIGMA_KPH = 2.0  # the width of the bell around his speed (speed_targets)
+RELATIVE_SPEED_MIN_KPH = 10
+RELATIVE_SPEED_LOSS_WEIGHT = 1.0
 # How the number in force reaches the answer (the module's text): added to its class alone, or as a bell around it.
 # The first is the path of a checkpoint that does not say: every brain trained before 16 Nov 2026 (#104).
 NUMBER_PATHS = ('class', 'bell')
@@ -436,6 +442,11 @@ def outputs(said: tuple, *, ahead: bool = False, road: bool = False, types: bool
     return found
 
 
+def _speed_table(kph, device):
+    torch = _torch()
+    return torch.as_tensor(training_table() if kph is None else kph, dtype=torch.float32, device=device).flatten()
+
+
 def speed_targets(speed, kph=None, sigma_kph: float = SPEED_SIGMA_KPH):
     """(..., classes) the answer of each frame as chances over the classes: a bell of sigma_kph around the km/h of its class,
     cut at the ends of the table and summing to 1. speed: classes (long), -1 (no class) as the first one, a frame that
@@ -443,8 +454,7 @@ def speed_targets(speed, kph=None, sigma_kph: float = SPEED_SIGMA_KPH):
     A stand brain's table (class 0 is 0 km/h, #117 step B): an answer of 0 is all on class 0, and the bell of any other
     answer has nothing there. Every other table has no 0 km/h: its bell is what it was, to the last bit."""
     torch = _torch()
-    table = (torch.tensor(training_table(), device=speed.device) if kph is None else
-             torch.as_tensor(kph, device=speed.device).flatten()).to(torch.float32)
+    table = _speed_table(kph, speed.device)
     answer = table[speed.clamp(0, len(table) - 1)]
     bell = torch.exp(-0.5 * ((table - answer[..., None]) / sigma_kph) ** 2)
     zero = table == 0
@@ -458,6 +468,7 @@ def brain_loss(speed_logits, works_logit, speed, speed_weight, works, works_weig
     """The error of a batch, (B, T) answers and weights of brain_targets: each task a mean over its own frames, 0 with none.
     A frame of weight 0 gives no gradient: not examined is not an answer, and an unmarked stretch is not "no works".
     The speed's answer is speed_targets' bell over the table kph (the network's class_kph; None: today's training's).
+    For moving targets, add the probability-weighted relative error of the classes so it can train through the logits.
     frames: divide by this many instead, so that a frame weighs the same in a piece with one answer as in a full one.
     road: (road logits, road answers, road_weight), (B, T, kinds), of a network with the kinds of road: ROAD_LOSS a kind;
     a fourth, pos_weight (kinds,) or None, lifts the frames answered yes of a kind (brain_train.road_pos_weight: the
@@ -474,7 +485,14 @@ def brain_loss(speed_logits, works_logit, speed, speed_weight, works, works_weig
         return (errors * weight).sum() / (frames or weight.sum().clamp_min(1))
 
     weight = speed_weight.flatten()
-    errors = functional.cross_entropy(speed_logits.flatten(0, 1), speed_targets(speed.flatten(), kph), reduction='none')
+    logits, speed = speed_logits.flatten(0, 1), speed.flatten()
+    table = _speed_table(kph, speed.device)
+    errors = functional.cross_entropy(logits, speed_targets(speed, table), reduction='none')
+    target_kph = table[speed.clamp(0, len(table) - 1)]
+    distance = (table - target_kph[:, None]).abs()
+    scale = ((table + target_kph[:, None]) / 2).clamp_min(RELATIVE_SPEED_MIN_KPH)
+    relative = (logits.softmax(dim=-1) * (distance / scale)).sum(dim=-1)
+    errors = errors + RELATIVE_SPEED_LOSS_WEIGHT * torch.where(target_kph >= RELATIVE_SPEED_MIN_KPH, relative, 0.0)
     total = mean(torch.where(weight > 0, errors, torch.zeros_like(errors)), weight)
     if works_logit is not None:
         total = total + works_share * mean(functional.binary_cross_entropy_with_logits(works_logit, works, reduction='none'),

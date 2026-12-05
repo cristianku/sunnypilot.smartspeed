@@ -7,8 +7,9 @@ cuts every epoch, and the gradient stops at each of them. Every epoch the drives
 swapped, and those with a plate of hours go through once more at night (brain_targets.epoch_drives): the measure has only
 the real hour and the real numbers.
 
-The best epoch is the one with the lowest validation error averaged by place, measured every epoch. brain-last.pt holds
-that epoch by default, or the last with --keep last; brain-best.pt holds the best either way. Test only measures the kept one.
+The best epoch is the one with the lowest symmetric relative validation error averaged by place. Use absolute error
+by place if there are only low-speed validation answers. brain-last.pt holds the best epoch by default, or the last with
+--keep last; brain-best.pt holds the best either way. Test only measures the kept one.
 
 A picture of test or validation runs in no training step and in no memory of one: the training skips those frames, and the
 memory starts again after them (brain_targets.learning_pieces). A frame of the buffer runs under no_grad, only to keep the
@@ -120,8 +121,9 @@ from pathlib import Path
 import numpy as np
 
 from nnslr_tools import road_type_data as data
-from nnslr_tools.brain_net import (APPLICABILITY_POS_WEIGHT_MAX, NUMBER_PATHS, ROAD_EVENT_POS_WEIGHT_MAX, brain_loss,
-                                   build_brain_net, number_path_of, outputs, picture_kind_of, stand_table, stands)
+from nnslr_tools.brain_net import (APPLICABILITY_POS_WEIGHT_MAX, NUMBER_PATHS, RELATIVE_SPEED_LOSS_WEIGHT,
+                                   RELATIVE_SPEED_MIN_KPH, ROAD_EVENT_POS_WEIGHT_MAX, brain_loss, build_brain_net,
+                                   number_path_of, outputs, picture_kind_of, stand_table, stands)
 from nnslr_tools.brain_targets import (INPUT_SIZES, LEFT_OUT, MAP_GROUP, METRES_SCALE, NO_TYPE, NS, OPTIONAL, RATE_HZ,
                                        ROAD_SIGN_KINDS, brain_sizes,
                                        applicability_counts, applicability_counts_text, applicability_weights,
@@ -321,6 +323,13 @@ def _speed_measure(said: np.ndarray, truth: np.ndarray) -> dict:
         return {'frames': 0, 'right': None, 'mean_error_kph': None}
     error = np.abs(said - truth)
     return {'frames': int(len(truth)), 'right': float((error <= RIGHT_KPH).mean()), 'mean_error_kph': float(error.mean())}
+
+
+def _validation_rank(absolute: float | None, relative: float | None) -> tuple[bool, float]:
+    """Prefer a moving-speed percentage; use km/h only when there is no percentage. Never compare the two units."""
+    if relative is not None:
+        return False, relative
+    return True, absolute if absolute is not None else float('inf')
 
 
 def _one_speed(truth: np.ndarray) -> dict:
@@ -1030,7 +1039,8 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
               'road_sign_kinds': ROAD_SIGN_KINDS,
               # How the number in force reaches the answer (brain_net.NUMBER_PATHS, #104): whoever builds the network
               # from this file reads it (brain_net.number_path_of); a checkpoint of before 16 Nov 2026 does not say.
-              'number_path': number_path, 'balance': balance, 'keep': keep,
+               'number_path': number_path, 'balance': balance, 'keep': keep,
+               'speed_loss': {'relative_weight': RELATIVE_SPEED_LOSS_WEIGHT, 'relative_min_kph': RELATIVE_SPEED_MIN_KPH},
               # A brain trained to stand (#117 step B): its class_kph starts at 0 too, which is what every reader goes by.
               'stand': stand}
     start = None
@@ -1041,6 +1051,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     log(f'Frames with a night answer: {sum(int(night_frames(drive)[0].sum()) for drive in drives)}')
     history = []
     best, best_weights, best_answers = None, None, None
+    best_rank = _validation_rank(None, None)
     name = 'dry_run' if dry_run else f'brain_s{seed}'
     for epoch in range(epochs):
         started = time.monotonic()
@@ -1050,23 +1061,29 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
         answers = [predict(model, drive, store, chunk=chunk, device=device) for drive in drives]
         validation = measure(drives, answers, 'validation', stand)
         score = validation['speed']['mean_error_kph']
-        situation = situation_metrics(drives, [said['kph'] for said in answers], 'validation', baseline)
-        by_place = situation.get('all', {}).get('mean_error_by_place_kph')
-        current = {'epoch': epoch, 'validation_error_by_place_kph': by_place}
-        if by_place is not None and (best is None or by_place < best['validation_error_by_place_kph']):
+        situation = situation_metrics(drives, [said['kph'] for said in answers], 'validation', baseline).get('all', {})
+        by_place = situation.get('mean_error_by_place_kph')
+        relative = situation.get('mean_relative_error_by_place_pct')
+        current = {'epoch': epoch, 'validation_error_by_place_kph': by_place,
+                   'validation_relative_error_by_place_pct': relative}
+        rank = _validation_rank(by_place, relative)
+        if rank < best_rank:
+            best_rank = rank
             best = current
             # state_dict shares storage with the model: keep a separate copy without reserving more GPU memory.
             best_weights = {key: value.detach().to('cpu', copy=True) for key, value in model.state_dict().items()}
             if keep == 'best':
                 best_answers = answers
-        history.append({'epoch': epoch, 'error': error, 'validation': validation['speed'], 'types': validation['types'],
-                        'applicability': validation['applicability'], 'validation_error_by_place_kph': by_place,
+        history.append({**current, 'error': error, 'validation': validation['speed'], 'types': validation['types'],
+                        'applicability': validation['applicability'],
+                        'validation_low_speed_error_kph': situation.get('low_speed_mean_error_kph'),
                         **({'stand': validation['stand']} if stand else {})})
         # Read by nnslr_tools.job_progress: the seed's curve in Train › Brain, with the road type type_head names right on
         # validation, on all and on each type.
         right, spoken = validation['speed']['right'], validation['speeds_said']
+        relative_words = '' if relative is None else f' val_relative_error_pct {relative:.2f}'
         log(f'{name} epoch {epoch + 1}/{epochs} train_loss {error:.4f} val_error_kph {"-" if score is None else f"{score:.2f}"} '
-            f'val_accuracy {"-" if right is None else f"{right:.4f}"}{_types_words(validation["types"])}'
+            f'val_accuracy {"-" if right is None else f"{right:.4f}"}{relative_words}{_types_words(validation["types"])}'
             f'{_applicability_words(validation["applicability"])} '
             f'on {validation["speed"]["frames"]} frames '
             f'(always {validation["one_speed"]["kph"]}: {validation["one_speed"]["mean_error_kph"]}, '
@@ -1086,8 +1103,11 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
             answers = best_answers
     torch.save({'weights': model.state_dict(), **kept, **source}, run_dir / CHECKPOINT)
     score = kept['validation_error_by_place_kph']
-    log(f'Kept epoch {kept["epoch"] + 1}: validation error by place '
-        f'{"not measured" if score is None else f"{score:.2f} km/h"}.')
+    relative = kept['validation_relative_error_by_place_pct']
+    score_words = 'not measured' if score is None else f'{score:.2f} km/h'
+    if relative is not None:
+        score_words = f'{relative:.2f}% ({score_words})'
+    log(f'Kept epoch {kept["epoch"] + 1}: validation error by place {score_words}.')
     cold = [predict(model, drive, store, chunk=chunk, device=device, cold=True) for drive in drives]
     swapped_measure = partial(_swapped_measure, model, drives, answers, groups=groups, store=store, chunk=chunk, device=device)
     # Of a brain that learns the map's limit: the same drives with no map on any frame, as past a border with no map.
@@ -1103,7 +1123,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     # rate_hz, hidden and kph: how the car steps it and what it says, for Models (model_roles.brain_digest).
     result = {'groups': list(groups), 'road_sign_kinds': source['road_sign_kinds'], 'map_limit': map_limit, 'map_path': map_limit, 'pool': pool, 'works': works, 'road_kinds': kinds,
               'number_path': number_path, 'trust': trust, 'picture': picture, 'balance': balance, 'stand': stand,
-              'keep': keep, 'kept': kept,
+              'keep': keep, 'kept': kept, 'speed_loss': source['speed_loss'],
               'road_types': list(ROAD_TYPES) if types else [],
               'road_pos_weight': {kind: round(value, 3) for kind, value in road_lift.items()},
               'applicability': applicability, 'other_road_boxes': applicability,

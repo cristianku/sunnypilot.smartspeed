@@ -22,6 +22,21 @@ def drive(partitions, kph):
 
 
 class SituationTest(unittest.TestCase):
+    def test_relative_error_weights_places_equally_and_reports_low_speeds_separately(self):
+        sample = drive(['test'] * 7, [50, 40, 120, 110, 10, 5, 8])
+        sample['cells'] = [(0, 0)] * 2 + [(1, 0)] * 3 + [(2, 0)] * 2
+        predicted = np.array([40, 50, 110, 120, 0, 15, 8])
+        found = brain_replay.situation_metrics([sample], [predicted], 'test', {})['all']
+        self.assertAlmostEqual(found['mean_relative_error_by_place_pct'], (1000 / 45 + (2000 / 115 + 100) / 3) / 2)
+        self.assertEqual(found['low_speed_mean_error_kph'], 5)
+        self.assertAlmostEqual(found['mean_error_kph'], 60 / 7)
+
+    def test_no_moving_targets_can_only_rank_by_absolute_error(self):
+        sample = drive(['test'] * 2, [5, 9])
+        found = brain_replay.situation_metrics([sample], [np.array([0, 15])], 'test', {})['all']
+        self.assertIsNone(found['mean_relative_error_by_place_pct'])
+        self.assertEqual(brain_train._validation_rank(found['mean_error_by_place_kph'], None), (True, 5.5))
+
     def test_baseline_can_include_every_train_tick_without_changing_replay_default(self):
         sample = drive(['train'] * 3 + ['test'], [20, 80, 80, 140])
         sample['measured'] = np.array([True, False, False, True])
@@ -122,16 +137,20 @@ class SituationTest(unittest.TestCase):
     def test_final_results_and_legacy_checkpoint_are_for_the_kept_epoch(self):
         from nnslr_tools.model_roles import brain_digest
 
-        for keep, epoch, error, test in (('best', 1, 4, 5), ('last', 2, 8, 15)):
+        for keep, epoch, error, test in (('best', 0, 6, 1), ('last', 2, 8, 15)):
             with self.subTest(keep=keep):
                 found, standard, best, weights_seen = self.run_stubbed_epochs(keep)
                 self.assertEqual([row['validation_error_by_place_kph'] for row in found['history']], [6, 4, 8])
                 self.assertEqual([row['validation']['mean_error_kph'] for row in found['history']], [3.5, 4, 8])
-                self.assertEqual(found['kept'], {'epoch': epoch, 'validation_error_by_place_kph': error})
+                self.assertEqual(found['kept']['epoch'], epoch)
+                self.assertEqual(found['kept']['validation_error_by_place_kph'], error)
+                relative = [row['validation_relative_error_by_place_pct'] for row in found['history']]
+                self.assertLess(relative[0], relative[1])  # Absolute error would have kept epoch 1.
+                self.assertEqual(found['kept']['validation_relative_error_by_place_pct'], relative[epoch])
                 self.assertEqual(standard['epoch'], epoch)
-                self.assertEqual(best['epoch'], 1)
+                self.assertEqual(best['epoch'], 0)
                 self.assertEqual(standard['weights']['speed_head.bias'][0].item(), epoch)
-                self.assertEqual(best['weights']['speed_head.bias'][0].item(), 1)
+                self.assertEqual(best['weights']['speed_head.bias'][0].item(), 0)
                 self.assertIs(standard['picture'], False)
                 self.assertIs(found['picture'], False)
                 self.assertIs(found['balance'], True)
@@ -142,20 +161,22 @@ class SituationTest(unittest.TestCase):
                 self.assertEqual(test_digest['no_sign']['mean_error_kph'], test)
                 self.assertEqual(test_digest['no_sign']['baseline_mean_error_kph'], 30)
                 self.assertEqual(test_digest['mean_error_by_place_kph'], test)
+                self.assertEqual(test_digest['mean_relative_error_by_place_pct'],
+                                 found['situation']['test']['all']['mean_relative_error_by_place_pct'])
 
     def run_stubbed_epochs(self, keep, validation=True):
         import torch
         from nnslr_tools.brain_net import build_brain_net
 
         sample = drive(['train'] * 3 + ['validation' if validation else 'train'] * 4 + ['test'] * 2,
-                       [20, 80, 80, 50, 50, 50, 50, 50, 50])
+                       [20, 80, 80, 50, 50, 50, 120, 50, 50])
         sample['measured'] = np.array([True, False, False, True, True, True, True, True, True])
         sample['cells'][3:6] = [(0, 0)] * 3
         device = 'cpu'
         groups = brain_train.learned_inputs()
         model = build_brain_net(groups, picture=False, pretrained=False, features=4, hidden=5, works=False)
         epochs = iter(range(3))
-        speeds = [[51, 51, 51, 61, 51, 51], [46, 46, 46, 46, 45, 45], [58, 58, 58, 58, 65, 65]]
+        speeds = [[51, 51, 51, 131, 51, 51], [46, 46, 46, 116, 45, 45], [58, 58, 58, 128, 65, 65]]
         weights_seen = []
 
         def step(net, _optimizer, drives, *_args, **_kwargs):
@@ -188,7 +209,8 @@ class SituationTest(unittest.TestCase):
 
     def test_no_measured_validation_falls_back_to_last(self):
         result, standard, best, _ = self.run_stubbed_epochs('best', validation=False)
-        self.assertEqual(result['kept'], {'epoch': 2, 'validation_error_by_place_kph': None})
+        self.assertEqual(result['kept'], {'epoch': 2, 'validation_error_by_place_kph': None,
+                                         'validation_relative_error_by_place_pct': None})
         self.assertEqual(result['situation']['validation'], {'ticks': 0})
         self.assertEqual((standard['epoch'], best['epoch']), (2, 2))
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from nnslr_tools.brain_net import RELATIVE_SPEED_MIN_KPH
 from nnslr_tools.brain_targets import (BRAIN_INPUTS, RATE_HZ, SWAPS, SWAP_TOLERANCE_KPH, VISION, _matching_slots, _slot_rows,
                                        _swap_slot_numbers, class_kph, learning_pieces, loss_weights, pack_inputs,
                                        sign_kph, swap_passages, swapped)
@@ -415,12 +416,20 @@ def _errors(said, truth, baseline_said, cells, type_said=None) -> dict:
     error = np.abs(said - truth)
     if not len(error):
         return {'ticks': 0}
+    moving = truth >= RELATIVE_SPEED_MIN_KPH
+    relative = 100 * error[moving] / np.maximum((said[moving] + truth[moving]) / 2, RELATIVE_SPEED_MIN_KPH)
     by_place = {}
     for cell, value in zip(cells, error):
         by_place.setdefault(cell, []).append(value)
+    relative_by_place = {}
+    for cell, value in zip(cells[moving], relative):
+        relative_by_place.setdefault(cell, []).append(value)
     found = {'ticks': int(len(error)), 'places': len(by_place), 'mean_error_kph': float(error.mean()),
              'right': float((error <= RIGHT_KPH).mean()), 'p90_error_kph': float(np.percentile(error, 90)),
              'mean_error_by_place_kph': float(np.mean([np.mean(values) for values in by_place.values()])),
+             'mean_relative_error_by_place_pct': float(np.mean([np.mean(values) for values in relative_by_place.values()]))
+             if relative_by_place else None,
+             'low_speed_mean_error_kph': float(error[~moving].mean()) if not moving.all() else None,
              'baseline_mean_error_kph': float(np.abs(baseline_said - truth).mean())}
     if type_said is not None:
         found['type_baseline_mean_error_kph'] = float(np.abs(type_said - truth).mean())
@@ -446,8 +455,9 @@ def situation_metrics(drives, said_kph, partition: str, baseline: dict, type_bas
     """How well it holds the situation on one partition (#116), on the measured answered ticks as measure: the error by
     the number in force (NUMBER_STATES), by road type (the stored offline label, 'unknown' without one), by lead car
     (detected or not: none detected is not a free road), and by the three together; each against the baseline (the
-    driver's train median for that number). Within a number: on each number and road type, how far his mean speed is
-    from his mean for that number, and how far the brain's is from its own (does it slow in a curve, on a ramp, as he
+    driver's train median for that number). Relative error is symmetric, averaged by place on answers at or above
+    RELATIVE_SPEED_MIN_KPH; below that threshold, use absolute error. Within a number: on each number and road type, how
+    far his mean speed is from his mean for that number, and how far the brain's is from its own (does it slow in a curve, on a ramp, as he
     did?), with the least-squares slope of the second on the first, weighted by ticks (1: the full difference).
     With type_baseline (situation_type_baseline) each group also has the error of the driver's train median for the
     number and road type, the number's alone where that pair was never seen in train. 'after_end' splits the ticks after

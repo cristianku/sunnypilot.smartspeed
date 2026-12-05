@@ -308,6 +308,7 @@ export interface EpochPoint {
   val_chosen?: number;
   /** The brain: how far its speed is from the labels, in km/h (val_accuracy: the frames it says right). */
   val_error_kph?: number;
+  val_relative_error_pct?: number;
   /** The brain: the frames whose road type its type_head names right on validation, on all and on each type. */
   val_types?: number;
   val_type?: Record<string, number>;
@@ -1644,6 +1645,8 @@ export interface BrainSituation {
    * before, the first 10 s and the 20 s after. */
   entries?: Record<string, {entries: number; before?: number | null; 'first 10 s'?: number | null; after?: number | null}> | null;
   mean_error_by_place_kph: number | null;
+  mean_relative_error_by_place_pct?: number | null;
+  low_speed_mean_error_kph?: number | null;
   within_number_slope: number | null;
 }
 /** runs/<run>/replay-<partition>.json of Models › brain › Replay (model_roles.brain_replay_digest). */
@@ -1695,7 +1698,8 @@ export interface BrainModel extends ModelBase {
    * (brain_train._stand_measure); null for every other brain. */
   stand?: boolean | null;
   stand_measure?: {validation: BrainStandMeasure | null; test: BrainStandMeasure | null} | null;
-  kept?: {epoch: number; validation_error_by_place_kph: number | null} | null;
+  kept?: {epoch: number; validation_error_by_place_kph: number | null; validation_relative_error_by_place_pct?: number | null} | null;
+  speed_loss?: {relative_weight: number; relative_min_kph: number} | null;
   situation?: {validation: BrainSituation; test: BrainSituation} | null;
   /** Its replay (Models › brain › Replay), when it was run. */
   replay?: {validation: BrainReplay | null; test: BrainReplay | null} | null;

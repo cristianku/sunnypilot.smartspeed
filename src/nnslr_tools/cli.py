@@ -1816,7 +1816,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_brain_net.add_argument("--no-picture", action="store_true",
                              help="compare against a brain without image features (offline only)")
     p_brain_net.add_argument("--keep", choices=("best", "last"), default="best",
-                             help="keep the best epoch by validation error by place, or the last epoch")
+                             help="keep the best epoch by relative validation error by place, or the last epoch")
     p_brain_net.add_argument("--balance", action="store_true",
                              help="balance the speed loss by number state, road type and lead on train")
     p_brain_net.add_argument("--stand", action="store_true",

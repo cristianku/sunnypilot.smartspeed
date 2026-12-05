@@ -144,7 +144,29 @@ def test_a_near_speed_costs_less_than_a_far_one():
         logits[0, 0, speed_class(kph)] = 10
         return float(brain_loss(logits, None, speed, speed_weight, works, works_weight))
     assert said(52) < said(53) < said(120)
-    assert said(51) == pytest.approx(said(53))
+    assert said(52) < said(51) < said(120)
+
+
+def test_the_speed_loss_charges_symmetric_relative_error_only_for_moving_targets():
+    from nnslr_tools.brain_net import brain_loss, speed_targets, stand_table
+
+    table = stand_table()
+    weight, zeros = torch.ones(1, 1), torch.zeros(1, 1)
+
+    def extra_error(prediction, answer):
+        logits = torch.full((1, 1, len(table)), -60.0, dtype=torch.float64)
+        logits[0, 0, prediction] = 0
+        speed = torch.tensor([[answer]])
+        ce = torch.nn.functional.cross_entropy(logits[0], speed_targets(speed[0], table))
+        extra = brain_loss(logits, None, speed, weight, zeros, zeros, kph=table) - ce
+        return extra.item()
+
+    assert extra_error(40, 50) == pytest.approx(10 / 45)
+    assert extra_error(50, 40) == pytest.approx(10 / 45)
+    assert extra_error(110, 120) == pytest.approx(10 / 115)
+    assert extra_error(120, 0) == pytest.approx(0)
+    assert extra_error(40, 9) == pytest.approx(0)
+    assert extra_error(0, 10) == pytest.approx(1)
 
 
 def test_a_frame_without_a_class_and_no_weight_adds_nothing():
@@ -221,9 +243,8 @@ def test_with_the_frames_of_a_piece_an_answer_weighs_the_same_in_a_piece_with_fe
     both = brain_loss(speed_logits, None, speed, speed_weight, works, works_weight, frames=T)
     first = brain_loss(speed_logits, None, speed, alone, works, works_weight, frames=T)
     assert float(first) < float(both)
-    from nnslr_tools.brain_net import speed_targets
-    errors = torch.nn.functional.cross_entropy(speed_logits[0], speed_targets(speed[0]), reduction='none')
-    assert float(first) == pytest.approx(float(errors[0]) / T)
+    first_alone = brain_loss(speed_logits[:, :1], None, speed[:, :1], alone[:, :1], works[:, :1], works_weight[:, :1])
+    assert float(first) == pytest.approx(float(first_alone) / T)
 
 
 @pytest.mark.parametrize('pool', ['mean', 'grid'])

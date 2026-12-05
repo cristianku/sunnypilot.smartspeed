@@ -491,12 +491,16 @@ def _situation_part(part: Any) -> dict:
             entries[kind] = {'entries': _int(found.get('entries')),
                              **{phase: _num((row or {}).get('brain_minus_driver_kph'))
                                 for phase, row in (found.get('phases') or {}).items()}}
+    overall = part.get('all')
+    relative = {key: _num(overall[key]) for key in ('mean_relative_error_by_place_pct', 'low_speed_mean_error_kph')
+                if isinstance(overall, dict) and key in overall}
     return {'all': errors(part.get('all')),
             'no_sign': combined(states, ('none yet', 'after an end')),
             'with_sign': combined(states, ('number, fresh', 'number, old')),
             'after_end_first_10s': errors(_dig(part, ('after_end', '0-10s'))),
             'entries': entries or None,
             'mean_error_by_place_kph': _num(_dig(part, ('all', 'mean_error_by_place_kph'))),
+            **relative,
             'within_number_slope': _num(_dig(part, ('within_number', 'slope')))}
 
 
@@ -552,6 +556,7 @@ def brain_digest(result: Any) -> dict:
             if _int(kph.get('from')) == 0 else None,
             'keep': result.get('keep'),
             'kept': result.get('kept'),
+            **({'speed_loss': result['speed_loss']} if isinstance(result.get('speed_loss'), dict) else {}),
             'road_kinds': list(result.get('road_kinds') or []), 'road_types': list(result.get('road_types') or []),
             'plates': bool(result.get('plates')), 'hours': bool(result.get('hours')), 'wet': bool(result.get('wet')), 'dry_run': bool(result.get('dry_run')), 'epochs': len(result.get('history') or []),
             'applicability': _brain_applicability(result),
@@ -1111,7 +1116,7 @@ class ModelIndex:
                       **{key: trained.get(key) for key in ('rate_hz', 'ahead', 'hidden', 'kph', 'road_kinds', 'road_types',
                                                            'pool', 'sign_networks', 'applicability',
                                                             'road_sign_kinds', 'number_path', 'picture', 'balance', 'keep',
-                                                            'kept', 'stand', 'stand_measure')},
+                                                             'kept', 'stand', 'stand_measure', 'speed_loss')},
                       'epochs': trained.get('epochs'), 'epochs_run': trained.get('epochs'),
                       'validation': trained.get('validation'), 'test': trained.get('test'),
                        'test_no_map': trained.get('test_no_map'), 'situation': trained.get('situation'),
