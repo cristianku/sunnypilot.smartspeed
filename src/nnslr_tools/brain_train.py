@@ -121,9 +121,9 @@ from pathlib import Path
 import numpy as np
 
 from nnslr_tools import road_type_data as data
-from nnslr_tools.brain_net import (APPLICABILITY_POS_WEIGHT_MAX, NUMBER_PATHS, RELATIVE_SPEED_LOSS_WEIGHT,
+from nnslr_tools.brain_net import (APPLICABILITY_POS_WEIGHT_MAX, ENCODER_LR_SCALE, ENCODERS, NUMBER_PATHS, TUNED_FROM, RELATIVE_SPEED_LOSS_WEIGHT,
                                    RELATIVE_SPEED_MIN_KPH, ROAD_EVENT_POS_WEIGHT_MAX, brain_loss, build_brain_net,
-                                   number_path_of, outputs, picture_kind_of, stand_table, stands)
+                                   number_path_of, outputs, picture_kind_of, stand_table, stands, tune_encoder)
 from nnslr_tools.brain_targets import (INPUT_SIZES, LEFT_OUT, MAP_GROUP, METRES_SCALE, NO_TYPE, NS, OPTIONAL, RATE_HZ,
                                        ROAD_SIGN_KINDS, brain_sizes,
                                        applicability_counts, applicability_counts_text, applicability_weights,
@@ -890,7 +890,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                 dry_run: bool = False, seed: int = 0, routes: list[str] | None = None, init_from: Path | None = None,
                 sign_networks: dict | None = None, map_limit: bool = False, applicability: bool = True,
                 number_path: str = NUMBER_PATH, picture: bool = True, keep: str = 'best', balance: bool = False,
-                stand: bool = False, log=_print) -> dict:
+                stand: bool = False, encoder: str = 'frozen', log=_print) -> dict:
     """Train on train, keep the best validation epoch by place (or the last), and measure the kept weights. Writes
     routes.json (the drives it takes, ROUTES), brain-last.pt (the kept weights), brain-best.pt and result.json; the checkpoint
     says what it came from, its table of the speeds too (the class_kph of its weights), and its kinds of road. Refuses what
@@ -913,13 +913,19 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     picture=False removes image features, and balance=True reweights the speed loss by the situation in train.
     stand: a brain trained to stand (#117 step B, Train › Brain's switch "Stand still", off: arm A, stops never taught):
     its table starts at 0 km/h (brain_net.stand_table), the stopped seconds of train answer class 0 (stand_answers), and
-    each measure has its stops apart ('stand'); the checkpoint and result.json say 'stand', the export zero_valid."""
+    each measure has its stops apart ('stand'); the checkpoint and result.json say 'stand', the export zero_valid.
+    encoder: what of the picture encoder learns (brain_net.ENCODERS, #165): 'frozen', none, the usual; 'last', its last
+    stage at ENCODER_LR_SCALE of the learning rate; the checkpoint and result.json say 'encoder'."""
     from nnslr_tools.brain_replay import situation_baseline, situation_metrics, situation_type_baseline
 
     if number_path not in NUMBER_PATHS:
         raise ValueError(f'the number path is one of {NUMBER_PATHS}: {number_path}')
     if keep not in ('best', 'last'):
         raise ValueError(f'keep must be best or last: {keep}')
+    if encoder not in ENCODERS:
+        raise ValueError(f'the encoder is one of {ENCODERS}: {encoder}')
+    if encoder != 'frozen' and not picture:
+        raise ValueError('a brain without picture has no encoder to tune')
     if epochs < 1:
         raise ValueError('epochs must be positive')
     torch = _torch()
@@ -1017,8 +1023,15 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     kinds_pos_weight = (torch.tensor(lifted, dtype=torch.float32, device=device) if any(value != 1.0 for value in lifted)
                         else None)
     sign_pos_weight = None if sign_lift is None else torch.tensor(sign_lift, device=device)
-    optimizer = torch.optim.AdamW([value for value in model.parameters() if value.requires_grad], lr=LEARNING_RATE,
-                                  weight_decay=WEIGHT_DECAY)
+    tuned = tune_encoder(model, encoder)
+    if tuned:
+        log(f'The encoder learns its last stage (blocks {TUNED_FROM} on, {sum(value.numel() for value in tuned)} weights) '
+            f'at {ENCODER_LR_SCALE:g} of the learning rate; its BatchNorm keeps the ImageNet statistics.')
+    own = {id(value) for value in tuned}
+    optimizer = torch.optim.AdamW(
+        [{'params': [value for value in model.parameters() if value.requires_grad and id(value) not in own]},
+         *([{'params': tuned, 'lr': LEARNING_RATE * ENCODER_LR_SCALE}] if tuned else [])],
+        lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     plates = 'plate' in groups and plates_in_train(drives)
     hours = 'plate_hours' in groups and hours_in_train(drives)
     wet = 'plate_wet' in groups and wet_in_train(drives)
@@ -1040,6 +1053,8 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
               # How the number in force reaches the answer (brain_net.NUMBER_PATHS, #104): whoever builds the network
               # from this file reads it (brain_net.number_path_of); a checkpoint of before 16 Nov 2026 does not say.
                'number_path': number_path, 'balance': balance, 'keep': keep,
+               'encoder': {'tuned': encoder, 'from_block': TUNED_FROM if tuned else None,
+                           'lr': LEARNING_RATE * ENCODER_LR_SCALE if tuned else None},
                'speed_loss': {'relative_weight': RELATIVE_SPEED_LOSS_WEIGHT, 'relative_min_kph': RELATIVE_SPEED_MIN_KPH},
               # A brain trained to stand (#117 step B): its class_kph starts at 0 too, which is what every reader goes by.
               'stand': stand}
@@ -1123,6 +1138,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     # rate_hz, hidden and kph: how the car steps it and what it says, for Models (model_roles.brain_digest).
     result = {'groups': list(groups), 'road_sign_kinds': source['road_sign_kinds'], 'map_limit': map_limit, 'map_path': map_limit, 'pool': pool, 'works': works, 'road_kinds': kinds,
               'number_path': number_path, 'trust': trust, 'picture': picture, 'balance': balance, 'stand': stand,
+              'encoder': source['encoder'],
               'keep': keep, 'kept': kept, 'speed_loss': source['speed_loss'],
               'road_types': list(ROAD_TYPES) if types else [],
               'road_pos_weight': {kind: round(value, 3) for kind, value in road_lift.items()},

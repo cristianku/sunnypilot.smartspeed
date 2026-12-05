@@ -1037,3 +1037,30 @@ def test_a_stand_brain_has_no_heads_of_the_limit_ahead():
     from nnslr_tools.brain_net import build_brain_net, stand_table
     with pytest.raises(ValueError, match='stand'):
         build_brain_net(GROUPS, pretrained=False, ahead=True, kph=stand_table())
+
+
+def test_the_encoder_s_last_stage_learns_only_when_asked_and_keeps_its_imagenet_statistics():
+    """#165: 'last' unfreezes the blocks from TUNED_FROM on and only them; one step changes their weights, never the
+    blocks before nor any BatchNorm's running statistics; 'frozen' gives no parameter and changes nothing."""
+    from nnslr_tools.brain_net import TUNED_FROM, tune_encoder
+    images, extra = batch()
+    labels = answers(speed_on=range(T))
+    frozen = net()
+    assert tune_encoder(frozen, 'frozen') == []
+    assert not [name for name, value in frozen.named_parameters() if name.startswith('backbone.') and value.requires_grad]
+    model = net()
+    tuned = tune_encoder(model, 'last')
+    names = {name for name, value in model.named_parameters() if value.requires_grad and name.startswith('backbone.')}
+    assert names and all(int(name.split('.')[1]) >= TUNED_FROM for name in names)
+    assert len(tuned) == len(names)
+    before = {name: value.detach().clone() for name, value in model.state_dict().items() if name.startswith('backbone.')}
+    optimizer = torch.optim.SGD([value for value in model.parameters() if value.requires_grad], lr=0.1)
+    model.train()
+    backward(model, images, extra, labels)
+    optimizer.step()
+    after = model.state_dict()
+    moved = {name for name, value in before.items() if not torch.equal(value, after[name])}
+    assert moved and all(int(name.split('.')[1]) >= TUNED_FROM for name in moved)
+    assert not [name for name in moved if name.endswith(('running_mean', 'running_var', 'num_batches_tracked'))]
+    with pytest.raises(ValueError):
+        tune_encoder(net(), 'all')

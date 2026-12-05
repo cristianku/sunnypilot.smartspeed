@@ -229,7 +229,7 @@ QWEN_GPU_MB = 18 * 1024
 ACTION_OPTIONS = {'train_cutter': ('families', 'start', 'mapillary', 'region', 'share'), 'train_decider': ('start',),
                   'train_brain': ('works', 'road', 'types', 'driver', 'pool', 'seeds', 'start', 'sign_cutter',
                                    'sign_classifier', 'users', 'routes_from', 'map', 'applicability', 'number_path',
-                                   'picture', 'keep', 'balance', 'stand', 'epochs'),
+                                   'picture', 'keep', 'balance', 'stand', 'encoder', 'epochs'),
                   'regression': ('openpilot', 'brains'), 'brain_replay': ('replay',),
                   'simulate': ('route', 'set', 'certified', 'map'),
                   'road_labeler_train': ('dry',), 'road_labeler_predict': ('dry', 'labeler', 'marks'),
@@ -385,6 +385,8 @@ def _settings_of(log: Path, action: str) -> list[str]:
         chips.append('balanced by situation')
     if '--stand' in flags:
         chips.append('stand still')
+    if flags.get('--encoder') == 'last':
+        chips.append('encoder last stage')
     # The number path when not the usual one of today (a run of before 16 Nov 2026 had this one and does not say).
     if flags.get('--number-path') == 'class':
         chips.append('number on its class')
@@ -2550,7 +2552,7 @@ class Panel:
 
     def _brain_choices(self, options: dict, check_only: bool = False) -> dict:
         """The variables of scripts/run_brain.sh from the options of Train › Brain ({'works', 'road', 'types', 'pool',
-        'seeds', 'map', 'applicability', 'number_path', 'keep', 'balance', 'stand', 'epochs'}). The roadworks, kinds of
+        'seeds', 'map', 'applicability', 'number_path', 'keep', 'balance', 'stand', 'encoder', 'epochs'}). The roadworks, kinds of
         road, road types and applicability default to on, the map's limit to off, the picture to grid, the number in
         force to bell, and seeds to three. The panel sends Stand still explicitly; omission still means off for older
         clients and queued runs. If epochs are given, they override the saved settings for this run.
@@ -2571,9 +2573,11 @@ class Panel:
         if options.get('picture', 'on') != 'on':
             raise PanelError(400, 'bad_option', 'Training from the panel always uses the picture. Reload the page.')
         keep, balance = options.get('keep', 'best'), options.get('balance', 'off')
-        stand = options.get('stand', 'off')
-        if keep not in ('best', 'last') or balance not in ('on', 'off') or stand not in ('on', 'off'):
-            raise PanelError(400, 'bad_option', 'Balance and Stand still are on or off; keep is best or last.')
+        stand, encoder = options.get('stand', 'off'), options.get('encoder', 'frozen')
+        if keep not in ('best', 'last') or balance not in ('on', 'off') or stand not in ('on', 'off') \
+                or encoder not in ('frozen', 'last'):
+            raise PanelError(400, 'bad_option', 'Balance and Stand still are on or off; keep is best or last; the '
+                                                'encoder frozen or last.')
         epochs_env = {}
         if 'epochs' in options:
             from nnslr_tools import train_settings
@@ -2597,6 +2601,7 @@ class Panel:
                   'NNSLR_BRAIN_KEEP': keep,
                   'NNSLR_BRAIN_BALANCE': '1' if balance == 'on' else '0',
                   'NNSLR_BRAIN_STAND': '1' if stand == 'on' else '0',
+                  'NNSLR_BRAIN_ENCODER': encoder,
                  'NNSLR_BRAIN_SEEDS': BRAIN_SEEDS[seeds],
                  'NNSLR_BRAIN_MAP': BRAIN_MAP[map_limit],
                   'NNSLR_BRAIN_APPLICABILITY': BRAIN_APPLICABILITY[applicability],
@@ -2845,7 +2850,7 @@ class Panel:
             if (options or {}).get(key) is not None and action != 'train_brain' \
                     and key not in ACTION_OPTIONS.get(action, ()):
                 raise PanelError(400, 'bad_option', 'Only "Train the brain" takes ' + key + '.')
-        for key in ('picture', 'keep', 'balance', 'stand', 'epochs'):
+        for key in ('picture', 'keep', 'balance', 'stand', 'encoder', 'epochs'):
             if key in (options or {}) and action != 'train_brain':
                 raise PanelError(400, 'bad_option', 'Only "Train the brain" takes ' + key + '.')
         for key in ('openpilot', 'brains'):

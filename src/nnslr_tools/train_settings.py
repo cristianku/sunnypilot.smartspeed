@@ -47,6 +47,7 @@ BRAIN_CHOICES = {
     'works': ('on', _ON_OFF), 'road': ('on', _ON_OFF), 'types': ('on', _ON_OFF), 'applicability': ('on', _ON_OFF),
     'map': ('off', _ON_OFF), 'pool': ('grid', ('grid', 'mean')), 'number_path': ('bell', ('bell', 'class')),
     'keep': ('best', ('best', 'last')), 'balance': ('off', _ON_OFF), 'stand': ('on', _ON_OFF),
+    'encoder': ('frozen', ('frozen', 'last')),
     'seeds': ('one', ('one', 'all')), 'routes_from': ('', None),
 }
 _RUN_NAME = re.compile(r'[0-9A-Za-z][0-9A-Za-z_.-]{0,99}')

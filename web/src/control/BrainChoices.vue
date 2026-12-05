@@ -2,11 +2,12 @@
 // The choices of the brain's training (brain-choices.ts) in one short row, in Train › Brain above its flow (which follows
 // them) and in its step of Train › Pipeline: the heads only the training has and the map's limit as an input (#85) as
 // switches that light up when on, the
-// picture's features as Mean or Grid, the number in force as a Bell or on its Class (#104), its seeds as Three or One, and
+// picture's features as Mean or Grid, the number in force as a Bell or on its Class (#104), the encoder Frozen or with its
+// Last stage tuned (#165), its seeds as Three or One, and
 // its drives (every dashcam drive or those of an
 // earlier brain run, runs: BrainLabels.same_drives; no choice while there is none); at its end Save as default and All
 // to default (#161), shown only when they would change something.
-import {BALANCE_OPTIONS, KEEP_OPTIONS, NUMBER_PATH_OPTIONS, POOL_OPTIONS, SEEDS_OPTIONS, STAND_OPTIONS,
+import {BALANCE_OPTIONS, ENCODER_OPTIONS, KEEP_OPTIONS, NUMBER_PATH_OPTIONS, POOL_OPTIONS, SEEDS_OPTIONS, STAND_OPTIONS,
   type BrainChoice} from './brain-choices';
 import type {BrainRouteRun} from '../common/panel-types';
 import Segmented from './Segmented.vue';
@@ -40,6 +41,8 @@ function flip(key: Switch): void {
       <Segmented v-model="choices.balance" :options="BALANCE_OPTIONS" label="Balance: off or by situation"/></span>
     <span class="bc-pick" :title="choices.standNote"><span>Stand still</span>
       <Segmented v-model="choices.stand" :options="STAND_OPTIONS" label="Stand still: off, or 0 km/h where the car stood"/></span>
+    <span class="bc-pick" :title="choices.encoderNote"><span>Encoder</span>
+      <Segmented v-model="choices.encoder" :options="ENCODER_OPTIONS" label="The picture encoder: frozen, or its last stage learns too"/></span>
     <span class="bc-pick" :title="choices.seedsNote"><span>Seeds</span>
       <Segmented v-model="choices.seeds" :options="SEEDS_OPTIONS" label="The seeds: seed 0 alone, or three to compare in Models"/></span>
     <label class="bc-pick" title="Epochs per seed for this run (1–200). Leave empty to use Brain › Settings."><span>Epochs</span>

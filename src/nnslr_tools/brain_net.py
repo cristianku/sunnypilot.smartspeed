@@ -180,6 +180,14 @@ POOLS = ('mean', 'grid')
 GRID_CHANNELS = 32
 GRID_CELLS = 8 * 5  # the encoder's map of a 256 x 144 frame
 BACKBONE_CHANNELS = 576
+# What of the picture encoder (MobileNetV3-small's features, ImageNet) a training changes (#165): 'frozen', none of it, as
+# every brain before 5 Dec 2026; 'last', its last stage, the blocks from TUNED_FROM on (the 96-channel blocks on the 5 x 8 map
+# and the 576-channel conv: about 740 thousand of its 930 thousand weights), at ENCODER_LR_SCALE of the learning rate of the
+# rest. Their BatchNorm keeps its ImageNet statistics (BrainNet.train); its scale and shift learn with the stage. The car
+# runs whatever weights the checkpoint holds: a tuned encoder costs it nothing more.
+ENCODERS = ('frozen', 'last')
+TUNED_FROM = 9
+ENCODER_LR_SCALE = 0.1
 # Out of the car's network.
 # users_head. is there only for the brains of 12 to 17 Nov 2026, which learnt the road users: no network has it any more.
 TRAINING_ONLY = ('works_head.', 'road_head.', 'type_head.', 'users_head.', 'applicability_head.')
@@ -517,6 +525,17 @@ def brain_loss(speed_logits, works_logit, speed, speed_weight, works, works_weig
         errors = functional.binary_cross_entropy_with_logits(said, answers, pos_weight=pos_weight, reduction='none')
         total = total + APPLICABILITY_LOSS * mean(errors, sign_weight)
     return total
+
+
+def tune_encoder(model, encoder: str) -> list:
+    """Lets a training change the encoder's part of ENCODERS (#165): the parameters it unfroze, for their own learning
+    rate (brain_train), none for 'frozen'."""
+    if encoder not in ENCODERS:
+        raise ValueError(f'the encoder is one of {ENCODERS}: {encoder}')
+    if encoder == 'frozen':
+        return []
+    tuned = model.backbone[TUNED_FROM:].requires_grad_(True)
+    return list(tuned.parameters())
 
 
 def car_weights(model) -> dict:

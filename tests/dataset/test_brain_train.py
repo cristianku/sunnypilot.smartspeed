@@ -1791,3 +1791,36 @@ def test_the_measure_of_a_stand_brain_counts_its_0_on_stops_and_on_moving_frames
     found = measure([drive], [said([0, 30, 0, 100, 100, 100])], 'test', stand=True)['stand']
     assert found == {'stopped': 2, 'stopped_said_0': 0.5, 'moving': 4, 'moving_said_0': 0.25}
     assert 'stand' not in measure([drive], [said([0, 30, 0, 100, 100, 100])], 'test')
+
+
+def test_a_brain_tunes_the_encoder_s_last_stage_at_a_tenth_of_the_learning_rate_only_when_asked(tmp_path, monkeypatch):
+    """#165: encoder='last' gives the blocks from TUNED_FROM on their own group of the optimizer, at ENCODER_LR_SCALE of
+    the rate; they move, the blocks before do not; checkpoint and result.json say it. The usual 'frozen' moves no weight
+    of the encoder."""
+    torch = torch_or_skip()
+    from nnslr_tools import brain_train
+    from nnslr_tools.brain_net import ENCODER_LR_SCALE, TUNED_FROM
+    from nnslr_tools.road_type_net import LEARNING_RATE
+    groups = []
+    real = torch.optim.AdamW
+
+    def adamw(params, **options):
+        found = real(params, **options)
+        groups[:] = [group['lr'] for group in found.param_groups]
+        return found
+
+    monkeypatch.setattr(torch.optim, 'AdamW', adamw)
+    start = tiny(torch, groups=brain_train.learned_inputs(False)).state_dict()
+    result, saved, model = run_training(torch, tmp_path, monkeypatch, [1.0], encoder='last')
+    assert groups == [LEARNING_RATE, LEARNING_RATE * ENCODER_LR_SCALE]
+    assert result['encoder'] == saved['encoder'] == {'tuned': 'last', 'from_block': TUNED_FROM,
+                                                      'lr': LEARNING_RATE * ENCODER_LR_SCALE}
+    moved = {name.split('.')[1] for name, value in saved['weights'].items()
+             if name.startswith('backbone.') and not name.endswith('num_batches_tracked')
+             and not torch.equal(value.cpu(), start[name])}
+    assert moved and all(int(block) >= TUNED_FROM for block in moved)
+    result, saved, _model = run_training(torch, tmp_path / 'frozen', monkeypatch, [1.0])
+    assert groups == [LEARNING_RATE] and result['encoder']['tuned'] == 'frozen'
+    assert all(torch.equal(value.cpu(), start[name]) for name, value in saved['weights'].items() if name.startswith('backbone.'))
+    with pytest.raises(ValueError, match='no encoder'):
+        run_training(torch, tmp_path / 'blind', monkeypatch, [1.0], encoder='last', picture=False)

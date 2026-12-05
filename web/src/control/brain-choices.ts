@@ -6,7 +6,8 @@
 // input (since 14 Nov 2026, #85: off unless turned on), its applicability head (since 15 Nov 2026, #89: whose road a
 // speed sign is of, learnt from the boxes of Sign review; the brain is then given every speed sign read), how the number in
 // force reaches the speed (since 16 Nov 2026, #104: as a bell around it, or on its class alone as every brain before, to
-// compare the two), whether it learns to stand (#117 step B: Stand still, on by default in the panel), the number of epochs, and
+// compare the two), whether it learns to stand (#117 step B: Stand still, on by default in the panel), what of the picture
+// encoder learns (#165: frozen, or its last stage at a tenth of the learning rate), the number of epochs, and
 // its drives: every
 // dashcam drive, or the same as an earlier brain run (routes_from, its routes.json). The driver's
 // inputs (the gas, the brake and the car's speed) are gone since 10 Nov 2026: the brain trained with them followed his speed.
@@ -30,6 +31,9 @@ export const KEEP_OPTIONS: {key: BrainKeep; label: string}[] = [{key: 'best', la
 export const BALANCE_OPTIONS: {key: OnOff; label: string}[] = [{key: 'off', label: 'Off'}, {key: 'on', label: 'By situation'}];
 /** Stand still (#117 step B): off, the table 1..200 of every brain before; on, 0..200 and 0 where the car stood. */
 export const STAND_OPTIONS: {key: OnOff; label: string}[] = [{key: 'off', label: 'Off'}, {key: 'on', label: 'On'}];
+/** What of the picture encoder learns (#165): frozen, as every brain before 5 Dec 2026, or its last stage. */
+export type BrainEncoder = 'frozen' | 'last';
+export const ENCODER_OPTIONS: {key: BrainEncoder; label: string}[] = [{key: 'frozen', label: 'Frozen'}, {key: 'last', label: 'Last stage'}];
 export type BrainSeeds = 'all' | 'one';
 export const SEEDS_OPTIONS: {key: BrainSeeds; label: string}[] = [{key: 'one', label: 'One'}, {key: 'all', label: 'Three'}];
 
@@ -44,6 +48,7 @@ export function useBrainChoices() {
   const balance = ref<OnOff>('off');
   /** Stand still (#117 step B): send it explicitly, including Off. */
   const stand = ref<OnOff>('on');
+  const encoder = ref<BrainEncoder>('frozen');
   const seeds = ref<BrainSeeds>('one');
   /** Blank uses the number saved in Brain › Settings; an override applies only to the next run or pipeline. */
   const epochs = ref('');
@@ -60,7 +65,7 @@ export function useBrainChoices() {
   const routesFrom = ref('');
   /** Each choice by its key on the server (train_settings.BRAIN_CHOICES). */
   const KEYS: Record<string, Ref<string>> = {works, road, types, applicability, map, pool, number_path: numberPath, keep,
-    balance, stand, seeds, routes_from: routesFrom};
+    balance, stand, encoder, seeds, routes_from: routesFrom};
   /** The choices saved as defaults, the built-in ones, who saved them and when; whether this panel can save them. */
   const saved = ref<Record<string, string> | null>(null);
   const builtIn = ref<Record<string, string> | null>(null);
@@ -121,7 +126,7 @@ export function useBrainChoices() {
    * three when not given). */
   const option = computed((): ActionOptions => ({works: works.value, road: road.value, types: types.value,
     pool: pool.value, number_path: numberPath.value, applicability: applicability.value,
-    keep: keep.value, balance: balance.value, stand: stand.value,
+    keep: keep.value, balance: balance.value, stand: stand.value, encoder: encoder.value,
     ...(epochs.value && !invalid.value ? {epochs: String(Number(epochs.value))} : {}),
     ...(map.value === 'on' ? {map: 'on' as const} : {}),
     ...(seeds.value === 'one' ? {seeds: 'one' as const} : {}),
@@ -137,6 +142,7 @@ export function useBrainChoices() {
     + (numberPath.value === 'class' ? ', with the number on its class alone' : '')
     + (keep.value === 'last' ? ', keeping the last epoch' : '')
     + (balance.value === 'on' ? ', balanced by situation' : '')
+    + (encoder.value === 'last' ? ', tuning the encoder’s last stage' : '')
     + (stand.value === 'on' ? ', learning to stand (0 km/h where the car stood)' : '')
     + (epochs.value && !invalid.value ? ', ' + Number(epochs.value) + (Number(epochs.value) === 1 ? ' epoch' : ' epochs') + ' per seed' : ''));
   /** What Mean and Grid are, on the picture's choice. */
@@ -152,7 +158,11 @@ export function useBrainChoices() {
   const standNote = 'On: the brain also says 0 km/h where the car stood, and learns it from your stops (classes 0 to 200). '
     + 'Off: it learns only while moving, as every brain before. The car shows such a brain’s status in shadow mode; '
     + 'Publish refuses it until the car’s code reads that 0.';
-  return reactive({works, road, types, pool, numberPath, keep, balance, stand, seeds, epochs, savedEpochs, invalid,
+  /** What Frozen and Last stage are, on the encoder's choice. */
+  const encoderNote = 'Frozen: the picture encoder (MobileNetV3, ImageNet) stays as it is, as every brain before. '
+    + 'Last stage: its last blocks learn too, at a tenth of the learning rate, to tell motorway, ramp and tunnel apart better. '
+    + 'Compare the two from the same start, three seeds each. On the car it costs nothing more.';
+  return reactive({works, road, types, pool, numberPath, keep, balance, stand, encoder, encoderNote, seeds, epochs, savedEpochs, invalid,
     map, applicability, routesFrom, option, words, note, numberNote, seedsNote, drivesNote, standNote, saving, unsaved,
     custom, savedNote, saveDefault, allToDefault});
 }

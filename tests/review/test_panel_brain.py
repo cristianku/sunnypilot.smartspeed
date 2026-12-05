@@ -444,6 +444,11 @@ def test_situation_options_reach_train_and_pipeline_and_are_never_dropped(root, 
                 ('NNSLR_BRAIN_PICTURE', 'NNSLR_BRAIN_KEEP', 'NNSLR_BRAIN_BALANCE', 'NNSLR_BRAIN_STAND')} == {
                      'NNSLR_BRAIN_PICTURE': '1', 'NNSLR_BRAIN_KEEP': 'best', 'NNSLR_BRAIN_BALANCE': '0',
                      'NNSLR_BRAIN_STAND': '0'}
+        # #165: the encoder frozen unless asked, its last stage when asked, and any other word refused.
+        assert panel._brain_choices({})['NNSLR_BRAIN_ENCODER'] == 'frozen'
+        assert panel._brain_choices({'encoder': 'last'})['NNSLR_BRAIN_ENCODER'] == 'last'
+        with pytest.raises(PanelError, match='encoder frozen or last'):
+            panel._brain_choices({'encoder': 'all'})
         time.sleep(1.1)  # a job's log is named by its second
         status, _, data = server.request('POST', '/api/panel/run/train_brain', body={'picture': 'on', 'stand': 'off'})
         assert status == 200, data

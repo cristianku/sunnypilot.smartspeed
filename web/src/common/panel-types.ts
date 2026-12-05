@@ -93,6 +93,8 @@ export interface ActionOptions {
   number_path?: 'bell' | 'class';
   keep?: 'best' | 'last';
   balance?: 'on' | 'off';
+  /** What of the picture encoder learns (train_brain, #165): frozen when not given; last, its last stage. */
+  encoder?: 'frozen' | 'last';
   /** Stand still (train_brain, #117 step B): off when not given, the table 1..200; on, 0..200 and 0 where the car stood. */
   stand?: 'on' | 'off';
   seeds?: 'all' | 'one';
@@ -1694,6 +1696,8 @@ export interface BrainModel extends ModelBase {
   picture?: boolean | null;
   keep?: 'best' | 'last' | null;
   balance?: boolean | null;
+  /** What of the picture encoder learnt (#165): last, its last stage; frozen for every brain before 5 Dec 2026. */
+  encoder?: 'frozen' | 'last' | null;
   /** Trained to say 0 km/h where the car stood (Stand still, #117 step B), and how it did there on validation and test
    * (brain_train._stand_measure); null for every other brain. */
   stand?: boolean | null;
