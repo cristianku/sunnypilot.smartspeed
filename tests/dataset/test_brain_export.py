@@ -54,6 +54,52 @@ def test_the_limit_ahead_has_none_after_the_last_speed(tmp_path, monkeypatch):
     assert shapes['speed'] == [1, 200] and shapes['next'] == [1, 201] and shapes['metres'] == [1, 1]
 
 
+def test_future_speed_head_is_training_only(tmp_path):
+    import torch
+
+    from nnslr_tools.brain_net import build_brain_net
+    from nnslr_tools.brain_targets import brain_sizes
+    from nnslr_tools.brain_train import brain_start, future_speed_loss
+
+    torch.manual_seed(27)
+    plain = build_brain_net(GROUPS, works=False, pretrained=False).eval()
+    torch.manual_seed(27)
+    future = build_brain_net(GROUPS, works=False, pretrained=False, future_speed=True).eval()
+    for name, parameter in plain.state_dict().items():
+        assert torch.equal(parameter, future.state_dict()[name])
+    settings = {'groups': GROUPS, 'pool': 'grid', 'features': 128, 'hidden': 128, 'picture': True, 'picture_kind': 'brain',
+                'rate_hz': 4.0, 'epoch': 0, 'inputs_sha256': inputs_sha256(), 'split': 'same', 'road_types': [], 'road_kinds': []}
+    old_checkpoint = tmp_path / 'old.pt'
+    torch.save({'weights': plain.state_dict(), **settings}, old_checkpoint)
+    warm = brain_start(torch, future, old_checkpoint, settings)
+    assert warm['fresh'] == ['future_speed_head.weight', 'future_speed_head.bias']
+    checkpoint = tmp_path / 'brain-last.pt'
+    torch.save({'weights': future.state_dict(), **settings}, checkpoint)
+    exported, _ = brain_export.load_brain(checkpoint)
+    assert exported.future_speed_head is None
+    assert brain_export.output_names(exported) == ['speed', 'hidden_out']
+    image = torch.zeros(1, 3, 144, 256)
+    extra = torch.zeros(1, sum(brain_sizes()[group] for group in GROUPS))
+    hidden = torch.zeros(1, 128)
+    with torch.no_grad():
+        speed, _, state, delta = future(image[:, None], extra[:, None], hidden, future_speed=True)
+        step_speed, step_state = brain_export.step_module(exported)(image, extra, hidden)
+        torch.testing.assert_close(step_speed, speed[:, 0])
+        torch.testing.assert_close(step_state, state)
+        mask = torch.tensor([[[True, False]]])
+        torch.testing.assert_close(future_speed_loss(delta, delta * 10 + 10, mask), torch.tensor(0.5))
+        assert future_speed_loss(delta, delta * 10 + 10, ~torch.ones_like(mask)) == 0
+    graph = tmp_path / 'brain.onnx'
+    brain_export._export(brain_export.step_module(exported), (image, extra, hidden), graph, ['speed', 'hidden_out'])
+    import onnx
+
+    model = onnx.load(str(graph))
+    onnx.checker.check_model(model)
+    assert [value.name for value in model.graph.input] == ['image', 'extra', 'hidden']
+    assert [value.name for value in model.graph.output] == ['speed', 'hidden_out']
+    assert all('future_speed' not in value.name for value in model.graph.initializer)
+
+
 def saved_brain(path, kph=None, ahead=True, road_kinds=(), users=False):
     """A checkpoint as brain_train writes it, works_head (and road_head with road_kinds) and its table of the speeds among
     the weights. users: as one of 12 to 17 Nov 2026, with the road users' head (person, two-wheeler, vehicle, 8 columns,

@@ -229,7 +229,7 @@ QWEN_GPU_MB = 18 * 1024
 ACTION_OPTIONS = {'train_cutter': ('families', 'start', 'mapillary', 'region', 'share'), 'train_decider': ('start',),
                   'train_brain': ('works', 'road', 'types', 'driver', 'pool', 'seeds', 'start', 'sign_cutter',
                                    'sign_classifier', 'users', 'routes_from', 'map', 'applicability', 'number_path',
-                                   'picture', 'keep', 'balance', 'stand', 'encoder', 'epochs'),
+                                   'picture', 'keep', 'balance', 'stand', 'encoder', 'future_speed', 'epochs'),
                   'regression': ('openpilot', 'brains'), 'brain_replay': ('replay',),
                   'simulate': ('route', 'set', 'certified', 'map'),
                   'road_labeler_train': ('dry',), 'road_labeler_predict': ('dry', 'labeler', 'marks'),
@@ -387,6 +387,8 @@ def _settings_of(log: Path, action: str) -> list[str]:
         chips.append('stand still')
     if flags.get('--encoder') == 'last':
         chips.append('encoder last stage')
+    if '--future-speed' in flags:
+        chips.append('speed changes in 2 s / 4 s')
     # The number path when not the usual one of today (a run of before 16 Nov 2026 had this one and does not say).
     if flags.get('--number-path') == 'class':
         chips.append('number on its class')
@@ -2574,6 +2576,9 @@ class Panel:
             raise PanelError(400, 'bad_option', 'Training from the panel always uses the picture. Reload the page.')
         keep, balance = options.get('keep', 'best'), options.get('balance', 'off')
         stand, encoder = options.get('stand', 'off'), options.get('encoder', 'frozen')
+        future_speed = options.get('future_speed', 'off')
+        if future_speed not in ('on', 'off'):
+            raise PanelError(400, 'bad_option', 'Predict speed changes is on or off.')
         if keep not in ('best', 'last') or balance not in ('on', 'off') or stand not in ('on', 'off') \
                 or encoder not in ('frozen', 'last'):
             raise PanelError(400, 'bad_option', 'Balance and Stand still are on or off; keep is best or last; the '
@@ -2602,6 +2607,7 @@ class Panel:
                   'NNSLR_BRAIN_BALANCE': '1' if balance == 'on' else '0',
                   'NNSLR_BRAIN_STAND': '1' if stand == 'on' else '0',
                   'NNSLR_BRAIN_ENCODER': encoder,
+                  'NNSLR_BRAIN_FUTURE_SPEED': '1' if future_speed == 'on' else '0',
                  'NNSLR_BRAIN_SEEDS': BRAIN_SEEDS[seeds],
                  'NNSLR_BRAIN_MAP': BRAIN_MAP[map_limit],
                   'NNSLR_BRAIN_APPLICABILITY': BRAIN_APPLICABILITY[applicability],
@@ -2850,7 +2856,7 @@ class Panel:
             if (options or {}).get(key) is not None and action != 'train_brain' \
                     and key not in ACTION_OPTIONS.get(action, ()):
                 raise PanelError(400, 'bad_option', 'Only "Train the brain" takes ' + key + '.')
-        for key in ('picture', 'keep', 'balance', 'stand', 'encoder', 'epochs'):
+        for key in ('picture', 'keep', 'balance', 'stand', 'encoder', 'future_speed', 'epochs'):
             if key in (options or {}) and action != 'train_brain':
                 raise PanelError(400, 'bad_option', 'Only "Train the brain" takes ' + key + '.')
         for key in ('openpilot', 'brains'):

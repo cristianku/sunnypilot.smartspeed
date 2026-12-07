@@ -552,6 +552,7 @@ def brain_digest(result: Any) -> dict:
             # What of the picture encoder learnt (brain_net.ENCODERS, #165): 'last' its last stage; every brain before
             # 5 Dec 2026, whose result does not say, kept it frozen.
             'encoder': 'last' if _dig(result, ('encoder', 'tuned')) == 'last' else 'frozen',
+            **({'future_speed': result['future_speed']} if isinstance(result.get('future_speed'), dict) else {}),
             # Trained to say 0 km/h where the car stood (Stand still, #117 step B): its table starts at 0; and how it
             # did there (brain_train._stand_measure), None for every other brain.
             'stand': _int(kph.get('from')) == 0,

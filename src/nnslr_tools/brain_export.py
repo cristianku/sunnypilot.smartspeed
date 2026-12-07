@@ -14,7 +14,7 @@ and output.road_types as well (below), so its file and contract are no longer th
 step says how the car steps it: rate_hz, clock ("schedule": on the grid of the rate, as the training's frames) and picture
 ("brain": vision.BrainInput; "road_type": the PIL picture).
 
-works_head, road_head and applicability_head (and the users_head of 12-17 Nov 2026) stay out. A brain that learnt whose
+works_head, road_head, applicability_head and future_speed_head (and the users_head of 12-17 Nov 2026) stay out. A brain that learnt whose
 road a sign is of was given the boxes of every speed sign read, those of another road too: the contract's
 step.other_road_boxes says so (the checkpoint's), and the car gives it the same (brain.BrainReader); the check along a
 drive makes its inputs so too. A brain that learnt the road type also gives road_type (1,

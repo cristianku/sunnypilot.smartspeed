@@ -124,10 +124,10 @@ from nnslr_tools import road_type_data as data
 from nnslr_tools.brain_net import (APPLICABILITY_POS_WEIGHT_MAX, ENCODER_LR_SCALE, ENCODERS, NUMBER_PATHS, TUNED_FROM, RELATIVE_SPEED_LOSS_WEIGHT,
                                    RELATIVE_SPEED_MIN_KPH, ROAD_EVENT_POS_WEIGHT_MAX, brain_loss, build_brain_net,
                                    number_path_of, outputs, picture_kind_of, stand_table, stands, tune_encoder)
-from nnslr_tools.brain_targets import (INPUT_SIZES, LEFT_OUT, MAP_GROUP, METRES_SCALE, NO_TYPE, NS, OPTIONAL, RATE_HZ,
+from nnslr_tools.brain_targets import (FUTURE_SPEED_HORIZONS, INPUT_SIZES, LEFT_OUT, MAP_GROUP, METRES_SCALE, NO_TYPE, NS, OPTIONAL, RATE_HZ,
                                        ROAD_SIGN_KINDS, brain_sizes,
                                        applicability_counts, applicability_counts_text, applicability_weights,
-                                       check_drives, class_kph, dataset, epoch_drives, hours_in_train, inputs_sha256,
+                                       check_drives, class_kph, dataset, epoch_drives, future_speed_targets, hours_in_train, inputs_sha256,
                                        learning_pieces, loss_weights, night_frames, pack_inputs, plates_in_train, read_split,
                                        road_weights, sign_kph, stand_answers, swap_passages, swapped, training_counts,
                                        training_counts_text, type_weights, wet_in_train, without_map)
@@ -155,6 +155,8 @@ LEARNED_INPUTS = tuple(name for name in INPUT_SIZES if name not in LEFT_OUT and 
 NUMBER_PATH = NUMBER_PATHS[1]  # a training of today: the number in force as a bell (brain_net, #104)
 # The layers that say how far a number is believed, the sign's and the map's: what they multiply is the number path's.
 NUMBER_TRUSTS = ('trust.', 'trust_map.')
+FUTURE_SPEED_SCALE_KPH = 10.0
+FUTURE_SPEED_LOSS_WEIGHT = 0.1
 
 
 def learned_inputs(map_limit: bool = False) -> tuple[str, ...]:
@@ -207,6 +209,36 @@ def _same_augment(torch, images, seed: int, device):
         return _augment(torch, images)
 
 
+def future_speed_loss(prediction, target, mask):
+    """Average Smooth L1 over valid ticks per horizon, then over active horizons."""
+    from torch.nn.functional import smooth_l1_loss
+
+    error = smooth_l1_loss(prediction, target / FUTURE_SPEED_SCALE_KPH, reduction='none', beta=1.0)
+    counts = mask.sum(dim=(0, 1))
+    per_horizon = (error * mask).sum(dim=(0, 1)) / counts.clamp_min(1)
+    return per_horizon.sum() / (counts > 0).sum().clamp_min(1)
+
+
+def measure_future_speed(drives, answers, partition: str, stand: bool) -> dict:
+    """Measure against no predicted change on exactly the same ticks."""
+    counts = np.zeros(len(FUTURE_SPEED_HORIZONS), dtype=np.int64)
+    absolute = np.zeros_like(counts, dtype=np.float64)
+    baseline = np.zeros_like(absolute)
+    smooth = np.zeros_like(absolute)
+    for drive, answer in zip(drives, answers, strict=True):
+        target, mask = future_speed_targets(drive, partition, stand)
+        error = np.abs(answer['future_speed'] - target)
+        normalized = error / FUTURE_SPEED_SCALE_KPH
+        counts += mask.sum(axis=0)
+        absolute += np.where(mask, error, 0).sum(axis=0)
+        baseline += np.where(mask, np.abs(target), 0).sum(axis=0)
+        smooth += np.where(mask, np.where(normalized < 1, 0.5 * normalized ** 2, normalized - 0.5), 0).sum(axis=0)
+    return {str(seconds): {'ticks': int(n), 'mae_kph': float(err / n) if n else None,
+                           'zero_change_mae_kph': float(zero / n) if n else None,
+                           'loss': float(loss / n) if n else None}
+            for seconds, n, err, zero, loss in zip(FUTURE_SPEED_HORIZONS, counts, absolute, baseline, smooth, strict=True)}
+
+
 def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | None, *, chunk: int, rng: random.Random, device,
                 augment: bool = True, steps: int | None = None, road_pos_weight=None, sign_pos_weight=None) -> float:
     """One pass over the train frames: the mean error of its steps. road_pos_weight: road_pos_weight's, a tensor on
@@ -217,6 +249,7 @@ def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | N
     model.train()
     errors = []
     stand = stands(model.class_kph)
+    future_speed = getattr(model, 'future_speed_head', None) is not None
     for drive in rng.sample(drives, len(drives)):
         speed_weight, works_weight = loss_weights(drive, 'train')
         if 'situation_weight' in drive:
@@ -231,6 +264,8 @@ def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | N
         road = road_weights(drive, 'train') if getattr(model, 'road_head', None) is not None else None
         typed = type_weights(drive, 'train') if getattr(model, 'type_head', None) is not None else None
         whose = applicability_weights(drive, 'train') if getattr(model, 'applicability_head', None) is not None else None
+        if future_speed:
+            future_target, future_mask = future_speed_targets(drive, 'train', stand)
         look, state = rng.getrandbits(32), None
         for first, last, learn, fresh in learning_pieces(drive['partitions'], chunk, rng.randrange(chunk), drive['cuts']):
             state = None if fresh else state
@@ -252,6 +287,8 @@ def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | N
                 return torch.from_numpy(values[first:last])[None].to(device)
 
             asked = {'road': road is not None, 'types': typed is not None, 'applicability': whose is not None}
+            if future_speed:
+                asked['future_speed'] = True
             said = outputs(model(images, extra, state, **asked), **asked)
             speed_logits, works_logit, state = said['speed'], said['works'], said['state']
             kinds = None if road is None else (said['road'], piece(drive['road']), piece(road), road_pos_weight)
@@ -261,6 +298,9 @@ def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | N
             loss = brain_loss(speed_logits, works_logit,
                               *(piece(values) for values in (speed, speed_weight, drive['works'], works_weight)),
                               frames=chunk, kph=model.class_kph, road=kinds, types=types, applicability=signs)
+            if future_speed:
+                loss = loss + FUTURE_SPEED_LOSS_WEIGHT * future_speed_loss(
+                    said['future_speed'], piece(future_target), piece(future_mask))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), CLIP)
@@ -287,9 +327,12 @@ def predict(model, drive: dict, store: BrainFrameStore | None, *, chunk: int, de
     asked = {'ahead': getattr(model, 'ahead', False), 'road': getattr(model, 'road_head', None) is not None,
              'types': getattr(model, 'type_head', None) is not None,
              'applicability': getattr(model, 'applicability_head', None) is not None}
+    future_speed = getattr(model, 'future_speed_head', None) is not None
+    if future_speed:
+        asked['future_speed'] = True
     cuts = drive['cuts'] | (_stretches_out_of_train(drive['partitions']) if cold else set())
     state, speed, works, road, types, following, metres = None, [], [], [], [], [], []
-    whose = []
+    whose, future = [], []
     with torch.no_grad():
         for first, last, _learn, fresh in learning_pieces(['train'] * len(drive['frames']), chunk, cuts=cuts):
             state = None if fresh else state
@@ -305,6 +348,8 @@ def predict(model, drive: dict, store: BrainFrameStore | None, *, chunk: int, de
                 types.append(torch.softmax(said['types'][0], dim=-1).cpu().numpy())
             if asked['applicability']:
                 whose.append(torch.sigmoid(said['applicability'][0]).cpu().numpy())
+            if future_speed:
+                future.append(said['future_speed'][0].cpu().numpy() * FUTURE_SPEED_SCALE_KPH)
             speed.append(said['speed'][0].argmax(dim=-1).cpu().numpy())
             if said['works'] is not None:
                 works.append(torch.sigmoid(said['works'][0]).cpu().numpy())
@@ -315,6 +360,8 @@ def predict(model, drive: dict, store: BrainFrameStore | None, *, chunk: int, de
     ahead = asked['ahead']
     if ahead:
         found['next'], found['metres'], found['none'] = np.concatenate(following), np.concatenate(metres), len(table)
+    if future_speed:
+        found['future_speed'] = np.concatenate(future) if future else np.empty((0, len(FUTURE_SPEED_HORIZONS)))
     return found
 
 
@@ -588,7 +635,7 @@ def _short(drive: dict, length: int) -> dict:
                                                 'stand_weight', 'works', 'works_weight', 'road', 'road_weight', 'road_type',
                                                 'type_weight', 'typed_by_person', 'own_kph', 'measured',
                                                 'blocked', 'applicability',
-                                                'applicability_weight') if name in drive}
+                                                 'applicability_weight', 'future_speed_clip') if name in drive}
     return {**drive, **cut, 'inputs': {name: value[part] for name, value in drive['inputs'].items()},
             'cuts': {at - first for at in drive['cuts'] if first < at < first + length}}
 
@@ -890,7 +937,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                 dry_run: bool = False, seed: int = 0, routes: list[str] | None = None, init_from: Path | None = None,
                 sign_networks: dict | None = None, map_limit: bool = False, applicability: bool = True,
                 number_path: str = NUMBER_PATH, picture: bool = True, keep: str = 'best', balance: bool = False,
-                stand: bool = False, encoder: str = 'frozen', log=_print) -> dict:
+                 stand: bool = False, encoder: str = 'frozen', future_speed: bool = False, log=_print) -> dict:
     """Train on train, keep the best validation epoch by place (or the last), and measure the kept weights. Writes
     routes.json (the drives it takes, ROUTES), brain-last.pt (the kept weights), brain-best.pt and result.json; the checkpoint
     says what it came from, its table of the speeds too (the class_kph of its weights), and its kinds of road. Refuses what
@@ -915,7 +962,8 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     its table starts at 0 km/h (brain_net.stand_table), the stopped seconds of train answer class 0 (stand_answers), and
     each measure has its stops apart ('stand'); the checkpoint and result.json say 'stand', the export zero_valid.
     encoder: what of the picture encoder learns (brain_net.ENCODERS, #165): 'frozen', none, the usual; 'last', its last
-    stage at ENCODER_LR_SCALE of the learning rate; the checkpoint and result.json say 'encoder'."""
+    stage at ENCODER_LR_SCALE of the learning rate; the checkpoint and result.json say 'encoder'.
+    future_speed: train an auxiliary prediction of the driver's speed changes in 2 and 4 seconds."""
     from nnslr_tools.brain_replay import situation_baseline, situation_metrics, situation_type_baseline
 
     if number_path not in NUMBER_PATHS:
@@ -1017,7 +1065,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     model = build_brain_net(groups, pool=pool, works=works, pretrained=not dry_run, road_kinds=len(kinds),
                             road_types=len(ROAD_TYPES) if types else 0, map_path=map_limit,
                             applicability=applicability, number_path=number_path, picture=picture,
-                            kph=stand_table() if stand else None).to(device)
+                             kph=stand_table() if stand else None, future_speed=future_speed).to(device)
     # None when every kind weighs 1: road_head's loss is then the one of before, to the last bit.
     lifted = [road_lift[kind] for kind in kinds]
     kinds_pos_weight = (torch.tensor(lifted, dtype=torch.float32, device=device) if any(value != 1.0 for value in lifted)
@@ -1057,7 +1105,10 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                            'lr': LEARNING_RATE * ENCODER_LR_SCALE if tuned else None},
                'speed_loss': {'relative_weight': RELATIVE_SPEED_LOSS_WEIGHT, 'relative_min_kph': RELATIVE_SPEED_MIN_KPH},
               # A brain trained to stand (#117 step B): its class_kph starts at 0 too, which is what every reader goes by.
-              'stand': stand}
+               'stand': stand}
+    if future_speed:
+        source['future_speed'] = {'horizons_s': list(FUTURE_SPEED_HORIZONS), 'scale_kph': FUTURE_SPEED_SCALE_KPH,
+                                  'loss_weight': FUTURE_SPEED_LOSS_WEIGHT}
     start = None
     if init_from is not None:
         start = brain_start(torch, model, Path(init_from), source)
@@ -1093,6 +1144,13 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                         'applicability': validation['applicability'],
                         'validation_low_speed_error_kph': situation.get('low_speed_mean_error_kph'),
                         **({'stand': validation['stand']} if stand else {})})
+        if future_speed:
+            future = measure_future_speed(drives, answers, 'validation', stand)
+            history[-1]['future_speed'] = future
+            log('Future speed on validation: ' + ' · '.join(
+                f'{seconds} s: {row["mae_kph"]:.2f} km/h off ({row["zero_change_mae_kph"]:.2f} if no change, '
+                f'{row["ticks"]} ticks, loss {row["loss"]:.3f})' if row['ticks'] else f'{seconds} s: no labelled ticks'
+                for seconds, row in future.items()))
         # Read by nnslr_tools.job_progress: the seed's curve in Train › Brain, with the road type type_head names right on
         # validation, on all and on each type.
         right, spoken = validation['speed']['right'], validation['speeds_said']
@@ -1147,7 +1205,9 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
               'rate_hz': source['rate_hz'],
               'hidden': HIDDEN, 'kph': {'from': table[0], 'to': table[-1], 'step': table[1] - table[0] if len(table) > 1 else 0},
               'plates': plates, 'hours': hours, 'wet': wet, 'dry_run': dry_run,
-              'seed': seed, 'right_kph': RIGHT_KPH, 'history': history,
+               'seed': seed, 'right_kph': RIGHT_KPH, 'history': history,
+               **({'future_speed': {**source['future_speed'], 'validation': history[kept['epoch']]['future_speed'],
+                                    'train': measure_future_speed(drives, answers, 'train', stand)}} if future_speed else {}),
               'split_sha256': source['split'], 'start': start,
               'sign_networks': {part: sign_networks[part] for part in ('cutter', 'classifier', 'decider')
                                 if sign_networks.get(part)} if sign_networks is not None else None,

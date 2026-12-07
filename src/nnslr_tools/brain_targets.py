@@ -1165,7 +1165,13 @@ def drive_targets(root: Path, route: str, labels: dict, merged: dict, split: dic
         return speed_answers(times, driver_speed(merged, times), blocks, machine_held(merged, times))
 
     speed, speed_out = answers(ns)
+    future_clip = {}
     if clips is not None:
+        # The same precedence as intervention_answers for adjacent or overlapping reviews.
+        clip_id = np.zeros(len(ns), dtype=np.int64)
+        for number, clip in enumerate(clips, 1):
+            clip_id[(ns >= clip['start_ns']) & (ns < clip['end_ns'])] = number
+        future_clip['future_speed_clip'] = clip_id
         # Pre-roll feeds the recurrent state but no head learns a target from it.
         usable &= speed_out != OUTSIDE_REVIEW
     pictured = (speed_out == 0) & np.array([frame['ns'] is not None and frame['present'] for frame in frames], dtype=bool)
@@ -1199,7 +1205,7 @@ def drive_targets(root: Path, route: str, labels: dict, merged: dict, split: dic
     return {'route': route, 'rate': rate, 'frames': frames, 'ns': ns, 'partitions': partitions,
             'own_kph': np.array([np.nan if kph is None else kph for kph in own], dtype=np.float32),
             'cells': cells, 'cuts': memory_cuts(ns) | cuts, 'speed': speed, 'speed_out': speed_out,
-            'speed_weight': (speed_out == 0).astype(np.float32),
+             'speed_weight': (speed_out == 0).astype(np.float32), **future_clip,
             'stand_weight': ((speed_out == STOPPED) & (typed | (not types))).astype(np.float32),
             'blocks': blocks, 'blocked': blocked,
             'works': works, 'works_weight': works_weight, 'road': road, 'road_weight': road_weight, 'road_kinds': list(kinds),
@@ -1322,6 +1328,51 @@ def loss_weights(drive: dict, partition: str) -> tuple[np.ndarray, np.ndarray]:
     """(speed weight, works weight) of a drive in one partition: the rest of the drive still runs through the memory."""
     inside = np.array([name == partition for name in drive['partitions']], dtype=np.float32)
     return drive['speed_weight'] * inside, drive['works_weight'] * inside
+
+
+FUTURE_SPEED_HORIZONS = (2, 4)
+
+
+def future_speed_targets(drive: dict, partition: str, stand: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Four-Hz signed speed changes in km/h and an independent mask per horizon.
+
+    The whole window must have labelled, contiguous ticks. A cut at its first tick
+    is safe; one between the endpoints is not. Chunk boundaries are irrelevant.
+    """
+    ns = np.asarray(drive['ns'], dtype=np.int64)
+    classes = np.asarray(drive['speed'])
+    speed = class_kph(classes)
+    valid = (np.asarray(drive['speed_weight']) > 0) & (classes >= 0)
+    if stand:
+        stopped = np.asarray(drive['stand_weight']) > 0
+        valid |= stopped
+        speed = np.where(stopped, 0, speed)
+    valid &= (ns >= 0) & (np.asarray(drive['partitions']) == partition)
+    valid &= ~np.asarray(drive.get('future_speed_excluded', False), dtype=bool)
+    tick = int(NS / RATE_HZ)
+    tolerance = tick // 2
+    broken = np.zeros(len(ns), dtype=bool)
+    broken[1:] = np.abs(np.diff(ns) - tick) > tolerance
+    if 'future_speed_clip' in drive:
+        broken[1:] |= np.diff(drive['future_speed_clip']) != 0
+    broken[list(drive['cuts'])] = True
+    invalid_count = np.r_[0, np.cumsum(~valid)]
+    cut_count = np.r_[0, np.cumsum(broken)]
+    target = np.zeros((len(ns), len(FUTURE_SPEED_HORIZONS)), dtype=np.float32)
+    mask = np.zeros_like(target, dtype=bool)
+    for column, seconds in enumerate(FUTURE_SPEED_HORIZONS):
+        steps = int(seconds * RATE_HZ)
+        if len(ns) <= steps:
+            continue
+        first = np.arange(len(ns) - steps)
+        last = first + steps
+        eligible = ((invalid_count[last + 1] == invalid_count[first])
+                    & (cut_count[last + 1] == cut_count[first + 1])
+                    & (np.abs(ns[last] - ns[first] - seconds * NS) <= tolerance))
+        rows = first[eligible]
+        mask[rows, column] = True
+        target[rows, column] = speed[rows + steps] - speed[rows]
+    return target, mask
 
 
 def stand_answers(drive: dict, partition: str) -> tuple[np.ndarray, np.ndarray]:
@@ -1472,6 +1523,7 @@ def night_copy(drive: dict, groups: tuple[str, ...], rng) -> dict | None:
     hours = window[0][first] + rng.uniform(0, window[1][first]) - clock[first]
     answered = frames & _inside((clock + hours) % 24, window)
     copy = {**_with_hour(drive, groups, hours), 'speed': np.where(answered, number, drive['speed']),
+            'future_speed_excluded': True,
             'speed_weight': answered.astype(np.float32), 'works_weight': np.zeros_like(drive['works_weight'])}
     if 'stand_weight' in drive:
         copy['stand_weight'] = np.zeros_like(drive['stand_weight'])
@@ -1545,7 +1597,9 @@ def swapped(drive: dict, passages: list[np.ndarray], groups: tuple[str, ...]) ->
     inputs = {**drive['inputs'], 'signs': signs, 'map_limit': limit}
     if slots is not None:
         inputs['sign_slots'] = slots
-    return {**drive, 'inputs': inputs, 'speed': speed, 'extra': pack_inputs(inputs, groups)}
+    return {**drive, 'inputs': inputs, 'speed': speed,
+            'future_speed_excluded': drive.get('future_speed_excluded', False) | (speed != drive['speed']),
+            'extra': pack_inputs(inputs, groups)}
 
 
 def _half_swapped(drive: dict, groups: tuple[str, ...], rng) -> dict:

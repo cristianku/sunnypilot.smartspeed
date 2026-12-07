@@ -190,7 +190,7 @@ TUNED_FROM = 9
 ENCODER_LR_SCALE = 0.1
 # Out of the car's network.
 # users_head. is there only for the brains of 12 to 17 Nov 2026, which learnt the road users: no network has it any more.
-TRAINING_ONLY = ('works_head.', 'road_head.', 'type_head.', 'users_head.', 'applicability_head.')
+TRAINING_ONLY = ('works_head.', 'road_head.', 'type_head.', 'users_head.', 'applicability_head.', 'future_speed_head.')
 
 
 def training_table() -> list[float]:
@@ -242,7 +242,8 @@ def picture_kind_of(saved: dict) -> str:
 def build_brain_net(groups: tuple[str, ...], *, pool: str = 'grid', works: bool = True, ahead: bool = False,
                     pretrained: bool = True, features: int = FEATURES, hidden: int = HIDDEN, kph=None, road_kinds: int = 0,
                     road_types: int = 0, map_path: bool = False, applicability: bool = False,
-                    sizes: dict | None = None, number_path: str = NUMBER_PATHS[0], picture: bool = True):
+                    sizes: dict | None = None, number_path: str = NUMBER_PATHS[0], picture: bool = True,
+                    future_speed: bool = False):
     """The network (torch.nn.Module): forward(images (B, T, 3, H, W) float 0..1, extra (B, T, inputs of the groups), state
     (B, hidden) or None) -> (speed logits (B, T, classes), works logit (B, T) or None, state); with ahead=True asked of
     forward (a network built with ahead: only for a checkpoint of 7 to 11 Nov 2026 that has those heads, never for a
@@ -334,6 +335,11 @@ def build_brain_net(groups: tuple[str, ...], *, pool: str = 'grid', works: bool 
             self.register_buffer('number_kph', torch.tensor([NO_NUMBER_KPH] + table[1:], dtype=torch.float32)
                                  if table[0] == 0.0 else None, persistent=False)
             self.near_kph = near_kph
+            self.future_speed_head = None
+            if future_speed:
+                # Matched runs start with identical shared weights and dropout RNG.
+                with torch.random.fork_rng(devices=[]):
+                    self.future_speed_head = nn.Linear(hidden, 2)
 
         def train(self, mode: bool = True):
             super().train(mode)
@@ -409,7 +415,7 @@ def build_brain_net(groups: tuple[str, ...], *, pool: str = 'grid', works: bool 
             return extra_input[..., distance_at]
 
         def forward(self, images, extra_input, state=None, ahead: bool = False, road: bool = False, types: bool = False,
-                    applicability: bool = False):
+                    applicability: bool = False, future_speed: bool = False):
             b, t = images.shape[:2]
             extra_input = extra_input.to(images.dtype)
             x = torch.cat([self.encode(images.flatten(0, 1)).view(b, t, -1), extra_input], dim=-1)
@@ -428,13 +434,15 @@ def build_brain_net(groups: tuple[str, ...], *, pool: str = 'grid', works: bool 
                 found += (None if self.type_head is None else self.type_head(out),)
             if applicability:
                 found += (None if self.applicability_head is None else self.applicability_head(out),)
+            if future_speed:
+                found += (self.future_speed_head(out),)
             return found
 
     return BrainNet()
 
 
 def outputs(said: tuple, *, ahead: bool = False, road: bool = False, types: bool = False,
-            applicability: bool = False) -> dict:
+            applicability: bool = False, future_speed: bool = False) -> dict:
     """What forward gave, asked so, by name: speed, works, state, and next, metres, road, types, applicability where
     asked."""
     found = dict(zip(('speed', 'works', 'state'), said[:3]))
@@ -447,6 +455,8 @@ def outputs(said: tuple, *, ahead: bool = False, road: bool = False, types: bool
         found['types'] = rest.pop(0)
     if applicability:
         found['applicability'] = rest.pop(0)
+    if future_speed:
+        found['future_speed'] = rest.pop(0)
     return found
 
 

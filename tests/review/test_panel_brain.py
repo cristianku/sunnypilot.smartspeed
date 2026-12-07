@@ -71,6 +71,7 @@ def brain_script(checkout):
                       'echo "number path: ${NNSLR_BRAIN_NUMBER_PATH-unset}"\n'
                       'echo "situation options: $NNSLR_BRAIN_PICTURE $NNSLR_BRAIN_KEEP $NNSLR_BRAIN_BALANCE"\n'
                       'echo "stand still: ${NNSLR_BRAIN_STAND-unset}"\n'
+                      'echo "future speed: ${NNSLR_BRAIN_FUTURE_SPEED-unset}"\n'
                       'echo "epochs: ${NNSLR_BRAIN_EPOCHS:-40}"\n'
                       'echo "routes from: ${NNSLR_BRAIN_ROUTES_FROM-unset}"\n')
     script.chmod(0o755)
@@ -421,7 +422,7 @@ def test_situation_options_reach_train_and_pipeline_and_are_never_dropped(root, 
     server = RunningServer(root)
     panel = server.app.panel = Panel(root, repo=checkout)
     panel.activities = list
-    choices = {'keep': 'last', 'balance': 'on', 'stand': 'on'}
+    choices = {'keep': 'last', 'balance': 'on', 'stand': 'on', 'future_speed': 'on'}
     try:
         for key in (*choices, 'picture', 'epochs'):
             for wrong in (None, True, 1, [], {}, '', 'invalid'):
@@ -438,6 +439,7 @@ def test_situation_options_reach_train_and_pipeline_and_are_never_dropped(root, 
         finished(panel, job)
         assert 'situation options: 1 last 1' in full_log(panel, job)
         assert 'stand still: 1' in full_log(panel, job)
+        assert 'future speed: 1' in full_log(panel, job)
         assert 'epochs: 12' in full_log(panel, job)
         assert train_settings.values(root, 'train_brain')['epochs'] == 75
         assert {key: panel._brain_choices({})[key] for key in
@@ -455,6 +457,7 @@ def test_situation_options_reach_train_and_pipeline_and_are_never_dropped(root, 
         job = json_of(data)['id']
         finished(panel, job)
         assert 'epochs: 75' in full_log(panel, job)
+        assert 'future speed: 0' in full_log(panel, job)
         pipeline_panel = Panel(root / 'pipeline-case', repo=checkout)
         scanned(pipeline_panel.root)
         monkeypatch.setattr(pipeline_panel, 'activities', list)
@@ -466,6 +469,7 @@ def test_situation_options_reach_train_and_pipeline_and_are_never_dropped(root, 
         finished(pipeline_panel, job)
         assert 'situation options: 1 last 1' in full_log(pipeline_panel, job)
         assert 'stand still: 0' in full_log(pipeline_panel, job)
+        assert 'future speed: 1' in full_log(pipeline_panel, job)
         assert 'epochs: 80' in full_log(pipeline_panel, job)
         with pytest.raises(PanelError, match='always uses the picture'):
             pipeline_panel.start_pipeline({'steps': [{'action': 'train_brain', 'options': {'picture': 'off'}}]}, 'admin')

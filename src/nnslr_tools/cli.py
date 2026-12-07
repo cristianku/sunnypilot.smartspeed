@@ -1822,6 +1822,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_brain_net.add_argument("--stand", action="store_true",
                              help="Stand still (#117 step B): classes 0..200, where the car stood the answer is 0 and "
                                   "enters the loss; the export says zero_valid. Off: the table 1..200 of before")
+    p_brain_net.add_argument("--future-speed", action="store_true",
+                             help="learn the driver's speed changes 2 and 4 seconds ahead, in training only")
     p_brain_net.add_argument("--encoder", choices=("frozen", "last"), default="frozen",
                              help="what of the picture encoder learns (#165): frozen, none of it, as every brain before "
                                   "5 Dec 2026; last, its last stage at a tenth of the learning rate")
@@ -2954,13 +2956,13 @@ def _cmd_train_brain(args: argparse.Namespace) -> int:
                                      sign_networks=_sign_networks(args), map_limit=args.map_limit,
                                       applicability=not args.no_applicability, number_path=args.number_path,
                                       picture=not args.no_picture, keep=args.keep, balance=args.balance,
-                                      stand=args.stand, encoder=args.encoder)
+                                      stand=args.stand, encoder=args.encoder, future_speed=args.future_speed)
     print(json.dumps({**{part: {**{key: result[part][key] for key in ('speed', 'speeds_said', 'one_speed', 'follow_the_sign')},
                                 'applicability': result[part].get('applicability')}
                          for part in ('train', 'validation', 'test')},
                       **{part: result[part] for part in ('validation_swapped', 'test_swapped')},
                        **{part: result[part] for part in ('number_path', 'trust', 'picture', 'keep', 'kept', 'balance', 'stand',
-                                                                 'encoder')
+                                                                 'encoder', 'future_speed')
                           if part in result},
                       **{part: {'speed': result[part]['speed']} for part in ('validation_no_map', 'test_no_map')
                          if part in result}}, indent=2))

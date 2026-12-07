@@ -315,6 +315,13 @@ const noOtherOnTest = computed(() => decider.value?.test?.other_road_support ===
           <div><dt title="What it reads each second beside the picture; the map only when map_limit is among them">Inputs</dt><dd>{{ brain.groups?.join(', ') ?? '–' }}</dd></div>
           <div v-if="brain.picture === false || brain.balance"><dt>Comparison</dt><dd>{{ [brain.picture === false ? 'Without picture' : '', brain.balance ? 'Balanced by situation' : ''].filter(Boolean).join(' · ') }}</dd></div>
           <div v-if="brain.encoder === 'last'"><dt title="What of the picture encoder (MobileNetV3, ImageNet) learnt in this training: its last stage, at a tenth of the learning rate">Encoder</dt><dd>Last stage tuned</dd></div>
+          <template v-if="brain.future_speed">
+            <div v-for="(forecast, seconds) in brain.future_speed.validation" :key="seconds">
+              <dt :title="forecast.ticks.toLocaleString() + ' validation ticks · Smooth L1 loss ' + (forecast.loss?.toFixed(3) ?? '–')">Speed change in {{ seconds }} s</dt>
+              <dd>{{ forecast.mae_kph?.toFixed(1) ?? '–' }} km/h error
+                <template v-if="forecast.zero_change_mae_kph != null"> · {{ forecast.zero_change_mae_kph.toFixed(1) }} if no change predicted</template></dd>
+            </div>
+          </template>
           <div v-if="brain.stand"><dt title="Trained to say 0 km/h where the car stood (Stand still, #117 step B). On test: of the seconds you stood, how many it said 0; of those you drove, how many it said 0 (a stop where you drove). Publish refuses it until the car’s code reads that 0">Stand still</dt><dd>{{
             brain.stand_measure?.test ? 'Says 0 on ' + (brain.stand_measure.test.stopped_said_0 == null ? '–' : pct(brain.stand_measure.test.stopped_said_0)) + ' of ' + brain.stand_measure.test.stopped + ' s stopped, on '
               + (brain.stand_measure.test.moving_said_0 == null ? '–' : pct(brain.stand_measure.test.moving_said_0)) + ' of ' + brain.stand_measure.test.moving + ' s moving' : 'On' }}</dd></div>
