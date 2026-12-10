@@ -98,6 +98,7 @@ BALANCE="${NNSLR_BRAIN_BALANCE-0}"
 STAND="${NNSLR_BRAIN_STAND-0}"
 ENCODER="${NNSLR_BRAIN_ENCODER:-frozen}"
 FUTURE_SPEED="${NNSLR_BRAIN_FUTURE_SPEED-0}"
+SPEED_TOLERANCE="${NNSLR_BRAIN_SPEED_TOLERANCE-0}"
 INIT_FROM="${NNSLR_BRAIN_INIT_FROM:-}"
 SIGN_CUTTER="${NNSLR_BRAIN_CUTTER:-}"
 SIGN_CLASSIFIER="${NNSLR_BRAIN_CLASSIFIER:-}"
@@ -178,7 +179,7 @@ if [[ "$NUMBER_PATH" != "bell" && "$NUMBER_PATH" != "class" ]]; then
   exit 2
 fi
 
-for setting in PICTURE BALANCE STAND FUTURE_SPEED; do
+for setting in PICTURE BALANCE STAND FUTURE_SPEED SPEED_TOLERANCE; do
   if [[ "${!setting}" != "0" && "${!setting}" != "1" ]]; then
     echo "error: NNSLR_BRAIN_$setting must be 0 or 1: ${!setting}" >&2
     exit 2
@@ -281,6 +282,7 @@ fi
 SETTINGS+=(--keep "$KEEP")
 SETTINGS+=(--encoder "$ENCODER")
 [[ "$FUTURE_SPEED" == "1" ]] && SETTINGS+=(--future-speed)
+[[ "$SPEED_TOLERANCE" == "1" ]] && SETTINGS+=(--speed-tolerance)
 SETTINGS+=(--number-path "$NUMBER_PATH")
 if [[ -n "$INIT_FROM" ]]; then
   SETTINGS+=(--init-from "$INIT_FROM")
@@ -298,6 +300,7 @@ echo "balance:      $([[ "$BALANCE" == "1" ]] && echo "by situation" || echo off
 echo "encoder:      $([[ "$ENCODER" == "last" ]] && echo "last stage learns (a tenth of the learning rate)" || echo frozen)"
 echo "stand still:  $([[ "$STAND" == "1" ]] && echo "on (0 km/h where the car stood, classes 0..200)" || echo off)"
 echo "future speed: $([[ "$FUTURE_SPEED" == "1" ]] && echo "on (2 and 4 seconds, training only)" || echo off)"
+echo "speed tolerance: $([[ "$SPEED_TOLERANCE" == "1" ]] && echo "10% of moving speed (symmetric)" || echo off)"
 if [[ -n "$ROUTES_FROM" ]]; then
   echo "drives:       the same as $ROUTES_FROM"
 else

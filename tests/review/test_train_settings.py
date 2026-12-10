@@ -118,7 +118,8 @@ def test_the_brain_choices_saved_as_the_page_s_defaults(tmp_path):
     brain = train_settings.view(tmp_path)['trainings']['train_brain']
     assert brain['choices'] == brain['choice_defaults'] == {
         'works': 'on', 'road': 'on', 'types': 'on', 'applicability': 'on', 'map': 'off', 'pool': 'grid',
-        'number_path': 'bell', 'keep': 'best', 'balance': 'off', 'stand': 'on', 'encoder': 'frozen', 'future_speed': 'off', 'seeds': 'one',
+         'number_path': 'bell', 'keep': 'best', 'balance': 'off', 'stand': 'on', 'encoder': 'frozen', 'future_speed': 'off',
+         'speed_tolerance': 'off', 'seeds': 'one',
         'routes_from': ''}
     assert brain['choices_by'] is None
     assert 'choices' not in train_settings.view(tmp_path)['trainings']['train_cutter']

@@ -317,12 +317,14 @@ def test_the_networks_that_read_the_signs_are_chosen_once_and_reach_every_reader
 
 def test_the_encoder_choice_reaches_every_seed_and_a_wrong_word_stops(tmp_path):
     """#165: NNSLR_BRAIN_ENCODER last asks every seed for --encoder last; frozen is said when not given; another word stops."""
-    process = run_script(tmp_path, env={'NNSLR_BRAIN_ENCODER': 'last', 'NNSLR_BRAIN_FUTURE_SPEED': '1'})
+    process = run_script(tmp_path, env={'NNSLR_BRAIN_ENCODER': 'last', 'NNSLR_BRAIN_FUTURE_SPEED': '1',
+                                        'NNSLR_BRAIN_SPEED_TOLERANCE': '1'})
     assert process.returncode == 0, process.stderr + process.stdout
     log = (tmp_path / 'data' / 'runs' / 'n1' / 'brain.log').read_text()
     trainings = [line for line in log.splitlines() if line.startswith('args: train-brain')]
     assert trainings and all('--encoder last' in line for line in trainings)
     assert all('--future-speed' in line for line in trainings)
+    assert all('--speed-tolerance' in line for line in trainings)
     assert 'encoder:      last stage learns' in log
     process = run_script(tmp_path, name='usual')
     assert process.returncode == 0, process.stderr + process.stdout

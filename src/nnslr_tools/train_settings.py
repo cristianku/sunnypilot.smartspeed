@@ -49,6 +49,7 @@ BRAIN_CHOICES = {
     'keep': ('best', ('best', 'last')), 'balance': ('off', _ON_OFF), 'stand': ('on', _ON_OFF),
     'encoder': ('frozen', ('frozen', 'last')),
     'future_speed': ('off', _ON_OFF),
+    'speed_tolerance': ('off', _ON_OFF),
     'seeds': ('one', ('one', 'all')), 'routes_from': ('', None),
 }
 _RUN_NAME = re.compile(r'[0-9A-Za-z][0-9A-Za-z_.-]{0,99}')

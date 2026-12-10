@@ -167,6 +167,7 @@ def applicability_columns(groups) -> int:
 SPEED_SIGMA_KPH = 2.0  # the width of the bell around his speed (speed_targets)
 RELATIVE_SPEED_MIN_KPH = 10
 RELATIVE_SPEED_LOSS_WEIGHT = 1.0
+SPEED_TOLERANCE = 0.10
 # How the number in force reaches the answer (the module's text): added to its class alone, or as a bell around it.
 # The first is the path of a checkpoint that does not say: every brain trained before 16 Nov 2026 (#104).
 NUMBER_PATHS = ('class', 'bell')
@@ -482,11 +483,12 @@ def speed_targets(speed, kph=None, sigma_kph: float = SPEED_SIGMA_KPH):
 
 def brain_loss(speed_logits, works_logit, speed, speed_weight, works, works_weight, *, works_share: float = WORKS_LOSS,
                frames: int | None = None, kph=None, road: tuple | None = None, types: tuple | None = None,
-               applicability: tuple | None = None):
+               applicability: tuple | None = None, speed_tolerance: bool = False):
     """The error of a batch, (B, T) answers and weights of brain_targets: each task a mean over its own frames, 0 with none.
     A frame of weight 0 gives no gradient: not examined is not an answer, and an unmarked stretch is not "no works".
     The speed's answer is speed_targets' bell over the table kph (the network's class_kph; None: today's training's).
     For moving targets, add the probability-weighted relative error of the classes so it can train through the logits.
+    With speed_tolerance, moving targets instead use the expected symmetric percentage error beyond the tolerance.
     frames: divide by this many instead, so that a frame weighs the same in a piece with one answer as in a full one.
     road: (road logits, road answers, road_weight), (B, T, kinds), of a network with the kinds of road: ROAD_LOSS a kind;
     a fourth, pos_weight (kinds,) or None, lifts the frames answered yes of a kind (brain_train.road_pos_weight: the
@@ -508,9 +510,15 @@ def brain_loss(speed_logits, works_logit, speed, speed_weight, works, works_weig
     errors = functional.cross_entropy(logits, speed_targets(speed, table), reduction='none')
     target_kph = table[speed.clamp(0, len(table) - 1)]
     distance = (table - target_kph[:, None]).abs()
-    scale = ((table + target_kph[:, None]) / 2).clamp_min(RELATIVE_SPEED_MIN_KPH)
-    relative = (logits.softmax(dim=-1) * (distance / scale)).sum(dim=-1)
-    errors = errors + RELATIVE_SPEED_LOSS_WEIGHT * torch.where(target_kph >= RELATIVE_SPEED_MIN_KPH, relative, 0.0)
+    midpoint = (table + target_kph[:, None]) / 2
+    probabilities = logits.softmax(dim=-1)
+    if speed_tolerance:
+        # Keep the denominator exact on all moving classes, even at walking speed.
+        excess = (distance / midpoint.clamp_min(0.5) - SPEED_TOLERANCE).clamp_min(0)
+        errors = torch.where(target_kph > 0, (probabilities * excess).sum(dim=-1), errors)
+    else:
+        relative = (probabilities * (distance / midpoint.clamp_min(RELATIVE_SPEED_MIN_KPH))).sum(dim=-1)
+        errors = errors + RELATIVE_SPEED_LOSS_WEIGHT * torch.where(target_kph >= RELATIVE_SPEED_MIN_KPH, relative, 0.0)
     total = mean(torch.where(weight > 0, errors, torch.zeros_like(errors)), weight)
     if works_logit is not None:
         total = total + works_share * mean(functional.binary_cross_entropy_with_logits(works_logit, works, reduction='none'),

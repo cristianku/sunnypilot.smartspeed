@@ -122,7 +122,7 @@ import numpy as np
 
 from nnslr_tools import road_type_data as data
 from nnslr_tools.brain_net import (APPLICABILITY_POS_WEIGHT_MAX, ENCODER_LR_SCALE, ENCODERS, NUMBER_PATHS, TUNED_FROM, RELATIVE_SPEED_LOSS_WEIGHT,
-                                   RELATIVE_SPEED_MIN_KPH, ROAD_EVENT_POS_WEIGHT_MAX, brain_loss, build_brain_net,
+                                   RELATIVE_SPEED_MIN_KPH, ROAD_EVENT_POS_WEIGHT_MAX, SPEED_TOLERANCE, brain_loss, build_brain_net,
                                    number_path_of, outputs, picture_kind_of, stand_table, stands, tune_encoder)
 from nnslr_tools.brain_targets import (FUTURE_SPEED_HORIZONS, INPUT_SIZES, LEFT_OUT, MAP_GROUP, METRES_SCALE, NO_TYPE, NS, OPTIONAL, RATE_HZ,
                                        ROAD_SIGN_KINDS, brain_sizes,
@@ -240,7 +240,8 @@ def measure_future_speed(drives, answers, partition: str, stand: bool) -> dict:
 
 
 def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | None, *, chunk: int, rng: random.Random, device,
-                augment: bool = True, steps: int | None = None, road_pos_weight=None, sign_pos_weight=None) -> float:
+                augment: bool = True, steps: int | None = None, road_pos_weight=None, sign_pos_weight=None,
+                speed_tolerance: bool = False) -> float:
     """One pass over the train frames: the mean error of its steps. road_pos_weight: road_pos_weight's, a tensor on
     device (kinds,) in the order of the kinds, or None (every kind 1). sign_pos_weight: applicability_pos_weight's, a
     scalar tensor on device, or None. A drive's situation_weight, if present, scales only its speed loss. A brain trained
@@ -297,7 +298,8 @@ def train_epoch(model, optimizer, drives: list[dict], store: BrainFrameStore | N
                                                 sign_pos_weight)
             loss = brain_loss(speed_logits, works_logit,
                               *(piece(values) for values in (speed, speed_weight, drive['works'], works_weight)),
-                              frames=chunk, kph=model.class_kph, road=kinds, types=types, applicability=signs)
+                              frames=chunk, kph=model.class_kph, road=kinds, types=types, applicability=signs,
+                              **({'speed_tolerance': True} if speed_tolerance else {}))
             if future_speed:
                 loss = loss + FUTURE_SPEED_LOSS_WEIGHT * future_speed_loss(
                     said['future_speed'], piece(future_target), piece(future_mask))
@@ -937,7 +939,8 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                 dry_run: bool = False, seed: int = 0, routes: list[str] | None = None, init_from: Path | None = None,
                 sign_networks: dict | None = None, map_limit: bool = False, applicability: bool = True,
                 number_path: str = NUMBER_PATH, picture: bool = True, keep: str = 'best', balance: bool = False,
-                 stand: bool = False, encoder: str = 'frozen', future_speed: bool = False, log=_print) -> dict:
+                 stand: bool = False, encoder: str = 'frozen', future_speed: bool = False,
+                 speed_tolerance: bool = False, log=_print) -> dict:
     """Train on train, keep the best validation epoch by place (or the last), and measure the kept weights. Writes
     routes.json (the drives it takes, ROUTES), brain-last.pt (the kept weights), brain-best.pt and result.json; the checkpoint
     says what it came from, its table of the speeds too (the class_kph of its weights), and its kinds of road. Refuses what
@@ -1109,6 +1112,8 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
     if future_speed:
         source['future_speed'] = {'horizons_s': list(FUTURE_SPEED_HORIZONS), 'scale_kph': FUTURE_SPEED_SCALE_KPH,
                                   'loss_weight': FUTURE_SPEED_LOSS_WEIGHT}
+    if speed_tolerance:
+        source['speed_loss'] = {'tolerance_pct': SPEED_TOLERANCE * 100}
     start = None
     if init_from is not None:
         start = brain_start(torch, model, Path(init_from), source)
@@ -1123,7 +1128,7 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
         started = time.monotonic()
         error = train_epoch(model, optimizer, epoch_drives(drives, groups, rng), store, chunk=chunk, rng=rng, device=device,
                             steps=DRY_STEPS if dry_run else None, road_pos_weight=kinds_pos_weight,
-                            sign_pos_weight=sign_pos_weight)
+                            sign_pos_weight=sign_pos_weight, **({'speed_tolerance': True} if speed_tolerance else {}))
         answers = [predict(model, drive, store, chunk=chunk, device=device) for drive in drives]
         validation = measure(drives, answers, 'validation', stand)
         score = validation['speed']['mean_error_kph']

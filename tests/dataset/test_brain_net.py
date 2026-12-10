@@ -147,6 +147,28 @@ def test_a_near_speed_costs_less_than_a_far_one():
     assert said(52) < said(51) < said(120)
 
 
+def test_percentage_tolerance_penalizes_only_excess_on_all_moving_speeds():
+    from nnslr_tools.brain_net import brain_loss, stand_table
+
+    if not torch.cuda.is_available():
+        pytest.skip('a V100 is required')
+    device = 'cuda'
+    zeros = torch.zeros((1, 1), device=device)
+
+    def loss(target, predicted, enabled=True):
+        logits = torch.full((1, 1, 201), -100., device=device)
+        logits[0, 0, predicted] = 0
+        return float(brain_loss(logits, None, torch.tensor([[target]], device=device), torch.ones_like(zeros),
+                                zeros, zeros, kph=stand_table(), speed_tolerance=enabled))
+
+    assert loss(45, 49) == pytest.approx(0, abs=1e-8)
+    assert loss(45, 60) == pytest.approx(15 / 52.5 - 0.1)
+    assert loss(60, 45) == pytest.approx(loss(45, 60))
+    assert loss(5, 6) == pytest.approx(1 / 5.5 - 0.1)
+    assert loss(5, 0) == pytest.approx(2 - 0.1)
+    assert loss(0, 5) == loss(0, 5, enabled=False) > 0
+
+
 def test_the_speed_loss_charges_symmetric_relative_error_only_for_moving_targets():
     from nnslr_tools.brain_net import brain_loss, speed_targets, stand_table
 

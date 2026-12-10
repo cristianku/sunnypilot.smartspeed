@@ -96,6 +96,7 @@ export interface ActionOptions {
   /** What of the picture encoder learns (train_brain, #165): frozen when not given; last, its last stage. */
   encoder?: 'frozen' | 'last';
   future_speed?: 'on' | 'off';
+  speed_tolerance?: 'on' | 'off';
   /** Stand still (train_brain, #117 step B): off when not given, the table 1..200; on, 0..200 and 0 where the car stood. */
   stand?: 'on' | 'off';
   seeds?: 'all' | 'one';
@@ -1707,7 +1708,7 @@ export interface BrainModel extends ModelBase {
   stand?: boolean | null;
   stand_measure?: {validation: BrainStandMeasure | null; test: BrainStandMeasure | null} | null;
   kept?: {epoch: number; validation_error_by_place_kph: number | null; validation_relative_error_by_place_pct?: number | null} | null;
-  speed_loss?: {relative_weight: number; relative_min_kph: number} | null;
+  speed_loss?: {relative_weight?: number; relative_min_kph?: number; tolerance_pct?: number} | null;
   situation?: {validation: BrainSituation; test: BrainSituation} | null;
   /** Its replay (Models › brain › Replay), when it was run. */
   replay?: {validation: BrainReplay | null; test: BrainReplay | null} | null;
