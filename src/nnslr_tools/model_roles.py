@@ -520,12 +520,39 @@ def brain_replay_digest(found: Any) -> dict:
     number = found.get('number_use') if isinstance(found.get('number_use'), dict) else {}
     decoders = _dig(found, ('decoders', found.get('partition'))) or {}
     decision = found.get('decision') if isinstance(found.get('decision'), dict) else {}
-    return {'partition': found.get('partition'), 'passages': _int(found.get('passages')),
+    overall = _dig(found, ('situation', 'all')) or {}
+    return {'run': found.get('run'), 'partition': found.get('partition'), 'passages': _int(found.get('passages')),
+            'speed': _brain_speed(overall, count='ticks'),
             'trust_median': _num(number.get('trust_median')),
             'argmax_changed_share': _num(number.get('argmax_changed_share')),
             'decoders': {name: _num((row or {}).get('mean_error_kph')) for name, row in decoders.items()},
             'decision': decision.get('training') if isinstance(decision.get('training'), str) else None,
             'situation': _situation_part(found['situation'])}
+
+
+def _brain_speed(found: Any, *, count: str = 'frames') -> dict | None:
+    if not isinstance(found, dict):
+        return None
+    speed = {'frames': _int(found.get(count)), 'right': _num(found.get('right')),
+             'mean_error_kph': _num(found.get('mean_error_kph'))}
+    if _num(found.get('tolerance_pct')) is not None:
+        speed.update(tolerance_pct=found['tolerance_pct'], right_2kph=_num(found.get('right_2kph')))
+    return speed
+
+
+def _brain_score(trained: dict, replay: dict | None, run: str, partition: str) -> dict | None:
+    """Early tolerance runs saved only ±2 km/h. Use a replay only if it reproduces the original measurements."""
+    speed = trained.get(partition)
+    band = _num(_dig(trained, ('speed_loss', 'tolerance_pct')))
+    if not speed or band is None or speed.get('tolerance_pct') is not None or not replay:
+        return speed
+    new = replay.get('speed')
+    if (new and replay.get('run') == run and replay.get('partition') == partition and new.get('tolerance_pct') == band
+            and new['right'] is not None and speed['frames'] and speed['right'] is not None
+            and new['frames'] == speed['frames'] and new['right_2kph'] == speed['right']
+            and speed['mean_error_kph'] is not None and new['mean_error_kph'] == speed['mean_error_kph']):
+        return new
+    return speed
 
 
 def brain_digest(result: Any) -> dict:
@@ -535,8 +562,7 @@ def brain_digest(result: Any) -> dict:
         raise ValueError('not a brain result')
 
     def speed(partition: str) -> dict | None:
-        found = _dig(result, (partition, 'speed'))
-        return {key: found.get(key) for key in ('frames', 'right', 'mean_error_kph')} if isinstance(found, dict) else None
+        return _brain_speed(_dig(result, (partition, 'speed')))
 
     # A result without rate_hz, ahead and kph is a brain of before 8 Nov 2026: 1 Hz, the speed alone, a class every 5 km/h.
     kph = result.get('kph') if isinstance(result.get('kph'), dict) else {'from': 5, 'to': 200, 'step': 5}
@@ -1122,7 +1148,8 @@ class ModelIndex:
                                                             'road_sign_kinds', 'number_path', 'picture', 'balance', 'keep',
                                                              'kept', 'stand', 'stand_measure', 'speed_loss')},
                       'epochs': trained.get('epochs'), 'epochs_run': trained.get('epochs'),
-                      'validation': trained.get('validation'), 'test': trained.get('test'),
+                      'validation': _brain_score(trained, replay['validation'], name, 'validation'),
+                      'test': _brain_score(trained, replay['test'], name, 'test'),
                        'test_no_map': trained.get('test_no_map'), 'situation': trained.get('situation'),
                        'replay': replay if any(replay.values()) else None})
         return entry

@@ -18,6 +18,7 @@ import {computed} from 'vue';
 import type {BrainNet, CurveNet, DeciderNet, EpochPoint, JobProgress, TrainingCurve} from '../common/panel-types';
 import LineChart, {type ChartSeries} from './charts/LineChart.vue';
 import {elapsedText, roughText} from './jobs';
+import {brainBand} from './models';
 import {ROAD_TYPE_LABELS} from './speed-review';
 
 // title: the heading of the card (the Evaluate tab shows the curves of a past run); nets: the networks to show, else
@@ -231,6 +232,10 @@ const brainLines = computed(() => linesOf(brainCards.value));
 const brainSpan = computed(() => spanOf(brainLines.value));
 const brainSeries = (pick: (point: EpochPoint) => number | undefined, scale = 1): ChartSeries[] => seriesOf(brainLines.value, pick, scale);
 const brainRelative = computed(() => brainCards.value.some((card) => card.best !== null));
+// A resumed log can contain both old ±2 km/h epochs and new tolerance epochs.
+const accuracyBands = computed(() => [...new Set(brainCards.value.flatMap((card) =>
+  card.curve?.points.map((point) => brainBand(point.val_tolerance_pct)) ?? []))]);
+const accuracyFor = (point: EpochPoint, band: string) => brainBand(point.val_tolerance_pct) === band ? point.val_accuracy : undefined;
 /** The road types the brain's epochs measure on validation (brain trainings from 10 Nov 2026 on), in ROAD_TYPES' order. */
 const brainTypes = computed(() => brainCards.value.some((card) => card.curve?.points.some((point) => point.val_types !== undefined)));
 const brainTypeKinds = computed((): string[] => {
@@ -330,7 +335,7 @@ const tables = computed(() => nets.value.flatMap((net) => {
             <span class="tile-label">{{ NET_NAME[card.net] }} · relative error</span>
             <span class="tile-value">{{ percent(card.best.value) }}</span>
             <span class="tile-note">on validation, epoch {{ card.best.epoch }}<template v-if="card.best.val_accuracy !== undefined">:
-              right {{ percent(card.best.val_accuracy * 100) }}</template><template v-if="card.best.val_types !== undefined">,
+              {{ percent(card.best.val_accuracy * 100) }} {{ brainBand(card.best.val_tolerance_pct) }}</template><template v-if="card.best.val_types !== undefined">,
               road type right {{ percent(card.best.val_types * 100) }}</template></span>
           </div>
         </template>
@@ -479,8 +484,9 @@ const tables = computed(() => nets.value.flatMap((net) => {
         <div v-if="brainCards.some((card) => card.curve)" class="net-charts">
           <LineChart v-if="brainRelative" title="Relative speed error on validation" :format="percent" :epochs="brainSpan"
                      :series="brainSeries((point) => point.val_relative_error_pct)" :running="brainRunning"/>
-          <LineChart title="Right on validation" :top="100" :format="percentAxis" :epochs="brainSpan"
-                     :series="brainSeries((point) => point.val_accuracy, 100)" :running="brainRunning"/>
+          <LineChart v-for="band in accuracyBands" :key="band" :title="`Validation accuracy · ${band}`" :top="100"
+                     :format="percentAxis" :epochs="brainSpan" :series="brainSeries((point) => accuracyFor(point, band), 100)"
+                     :running="brainRunning"/>
           <LineChart v-if="brainTypes" title="Road type right on validation" :top="100" :format="percentAxis" :epochs="brainSpan"
                      :series="brainSeries((point) => point.val_types, 100)" :running="brainRunning"/>
           <LineChart title="Train loss" :format="lossAxis" :epochs="brainSpan" :series="brainSeries((point) => point.train_loss)"
@@ -502,7 +508,7 @@ const tables = computed(() => nets.value.flatMap((net) => {
             <thead><tr><th class="num">Epoch</th><th class="num">Train loss</th><th v-if="!noValLoss(table.net)" class="num">Val loss</th>
               <template v-if="table.net !== 'detector' && !noValLoss(table.net)"><th class="num">Train acc.</th><th class="num">Val acc.</th></template>
               <template v-if="isBrain(table.net)"><th v-if="brainRelative" class="num">Relative error</th>
-                <th class="num">Km/h off</th><th class="num">Right</th>
+                <th class="num">Km/h off</th><th v-for="band in accuracyBands" :key="band" class="num">{{ band }}</th>
                 <template v-if="brainTypes"><th class="num" title="The road type named right, on all types">Road type</th>
                   <th v-for="kind in brainTypeKinds" :key="kind" class="num" :title="'Road type right on ' + (ROAD_TYPE_LABELS[kind]?.label ?? kind)">{{
                     ROAD_TYPE_LABELS[kind]?.short ?? kind }}</th></template></template>
@@ -523,7 +529,7 @@ const tables = computed(() => nets.value.flatMap((net) => {
                 <template v-if="isBrain(table.net)">
                   <td v-if="brainRelative" class="num">{{ cell(point.val_relative_error_pct, (value) => value.toFixed(1) + '%') }}</td>
                   <td class="num">{{ cell(point.val_error_kph, (value) => value.toFixed(1)) }}</td>
-                  <td class="num">{{ cell(point.val_accuracy, (value) => percent(value * 100)) }}</td>
+                  <td v-for="band in accuracyBands" :key="band" class="num">{{ cell(accuracyFor(point, band), (value) => percent(value * 100)) }}</td>
                   <template v-if="brainTypes"><td class="num">{{ cell(point.val_types, (value) => percent(value * 100)) }}</td>
                     <td v-for="kind in brainTypeKinds" :key="kind" class="num">{{ cell(point.val_type?.[kind], (value) => percent(value * 100)) }}</td></template>
                 </template>

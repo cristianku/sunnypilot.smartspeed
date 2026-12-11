@@ -254,7 +254,8 @@ async function choose(version: ModelVersion): Promise<void> {
           <span class="inuse-figs">
             <span v-for="metric in metricsOf(inUseOf(role) as ModelVersion).slice(0, 2)" :key="metric.key" class="inuse-fig">
               <b>{{ metric.value === null ? '–' : pct(metric.value) }}</b><small v-if="metric.short"><span class="fig-long">{{ metric.label }}</span><span
-                class="fig-short">{{ metric.short }}</span></small><small v-else>{{ metric.label }}</small></span>
+                class="fig-short">{{ metric.short }}</span></small><small v-else>{{ metric.label }}<template
+                  v-if="role.role === 'brain' && metric.count"> · {{ metric.count }}</template></small></span>
           </span>
         </template>
         <template v-else-if="role.active && !role.active.found">
@@ -301,8 +302,10 @@ async function choose(version: ModelVersion): Promise<void> {
           Every sign: found at score {{ payload.cutter_score_threshold }}, however many boxes it passes on (an old Detector a couple of hundred a
           frame, SignNet a few). Best {{ payload.box_budget ?? 5 }}, any score: the speed signs among its {{ payload.box_budget ?? 5 }} best boxes
           of each frame, whatever their score.</p>
-        <p class="note models-foot">The numbers compare only on the same test: the older versions were measured on fewer signs (the count
-          under each number). The choice is kept in <code>{{ payload.active_file }}</code> of the data root; it copies, exports and
+        <p class="note models-foot"><template v-if="pickedRole.role === 'brain'">Compare scores on the same frames and with the same tolerance.
+          The percentage tolerance uses the average of the predicted and recorded speeds. Details also shows accuracy within 2 km/h.</template>
+          <template v-else>The numbers compare only on the same test: the older versions were measured on fewer signs (the count
+          under each number).</template> The choice is kept in <code>{{ payload.active_file }}</code> of the data root; it copies, exports and
           deploys nothing: nothing on the comma changes. Only Publish, on the Publish tab, changes what the comma
           downloads; Try on the comma now copies a SignNet onto it until its next software update.<template v-if="carText"> In the branch: the networks published in {{ carText }}.</template></p>
         <p v-if="payload.on_car_problem" class="note">What is on the car cannot be shown: {{ payload.on_car_problem }}.</p>

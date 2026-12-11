@@ -313,6 +313,8 @@ export interface EpochPoint {
   /** The brain: how far its speed is from the labels, in km/h (val_accuracy: the frames it says right). */
   val_error_kph?: number;
   val_relative_error_pct?: number;
+  /** Without this marker the logged val_accuracy uses the original ±2 km/h threshold. */
+  val_tolerance_pct?: number;
   /** The brain: the frames whose road type its type_head names right on validation, on all and on each type. */
   val_types?: number;
   val_type?: Record<string, number>;
@@ -1606,6 +1608,8 @@ export interface DeciderModel extends ModelBase {
 export interface BrainNumbers {
   frames: number | null;
   right: number | null;
+  tolerance_pct?: number;
+  right_2kph?: number | null;
   mean_error_kph: number | null;
 }
 

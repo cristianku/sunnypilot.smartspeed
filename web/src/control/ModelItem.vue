@@ -15,7 +15,7 @@ import {computed} from 'vue';
 import {isoWhen, thousands} from '../common/format';
 import type {BrainSituationErrors, DeciderNumbers, ModelVersion} from '../common/panel-types';
 import {PARTITION_LABEL, pct} from './evaluate';
-import {ROLE_TEXT, epochText, evaluateHref, metricsOf, openRun, perFrame, sizeText, type CarState, type Metric} from './models';
+import {ROLE_TEXT, brainBand, epochText, evaluateHref, metricsOf, openRun, perFrame, sizeText, type CarState, type Metric} from './models';
 import MetricTiles from './MetricTiles.vue';
 
 const props = defineProps<{version: ModelVersion; roleLabel: string; score: number; readOnly: boolean; busy: string | null;
@@ -290,14 +290,18 @@ const noOtherOnTest = computed(() => decider.value?.test?.other_road_support ===
       <template v-if="brain.test">
         <div class="model-big">
           <strong>{{ pct(brain.test.right) }}</strong>
-          <span>right on {{ thousands(brain.test.frames ?? 0) }} test frames</span>
+          <span>{{ brainBand(brain.test.tolerance_pct) }} on {{ thousands(brain.test.frames ?? 0) }} test frames</span>
         </div>
+        <p v-if="brain.speed_loss?.tolerance_pct != null && (brain.test.tolerance_pct == null || (brain.validation?.frames && brain.validation.tolerance_pct == null))" class="note">
+          Replay this version to check accuracy within {{ brain.speed_loss.tolerance_pct }}%. A score stays at ±2 km/h if the replay does not reproduce the original result.</p>
         <details class="model-more"><summary>Details</summary>
         <dl class="model-facts">
           <div><dt>Off on average</dt><dd>{{ brain.test.mean_error_kph?.toFixed(1) ?? '–' }} km/h</dd></div>
           <div v-if="relativeError != null"><dt title="Symmetric percentage error, averaged by place, on answers of at least 10 km/h">Relative error</dt><dd>{{ relativeError.toFixed(1) }}%</dd></div>
           <div v-if="lowSpeedError != null"><dt title="Mean absolute error on moving answers below 10 km/h; stops are counted separately">Low-speed error</dt><dd>{{ lowSpeedError.toFixed(1) }} km/h</dd></div>
-          <div><dt>On validation</dt><dd>{{ pct(brain.validation?.right) }}</dd></div>
+          <div><dt>Validation · {{ brainBand(brain.validation?.tolerance_pct) }}</dt><dd>{{ pct(brain.validation?.right) }}</dd></div>
+          <div v-if="brain.test.right_2kph != null"><dt>Test · within 2 km/h</dt><dd>{{ pct(brain.test.right_2kph) }}</dd></div>
+          <div v-if="brain.validation?.right_2kph != null"><dt>Validation · within 2 km/h</dt><dd>{{ pct(brain.validation.right_2kph) }}</dd></div>
           <div v-if="brain.test_no_map"><dt title="The same test frames with no map at all, as past a border with no map downloaded: what is left of it without the map">Off without the map</dt><dd>{{ brain.test_no_map.mean_error_kph?.toFixed(1) ?? '–' }} km/h</dd></div>
           <template v-if="situation">
             <div><dt title="Mean absolute error on test with no number in force, including after a limit ends, compared with your train median on the same ticks, and with your median for the number and road type">No sign in force</dt><dd>{{ situationError(situation.no_sign) }}</dd></div>

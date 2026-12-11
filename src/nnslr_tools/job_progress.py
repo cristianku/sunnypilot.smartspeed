@@ -279,7 +279,7 @@ EARLY = re.compile(r'^(detector|reader|classifier|pretrain) stops early after ep
 METRIC = re.compile(r'\b(train_loss|val_loss|train_accuracy|val_accuracy|val_recall|val_speed_recall|val_sign_accuracy|'
                     r'val_rejection|val_balanced_accuracy|val_false_per_frame|'
                     r'val_ownership_macro_f1|val_other_road_recall|val_other_road_f1|val_selection_score|val_chosen|'
-                    r'val_error_kph|val_relative_error_pct|val_types|val_on_person) (-?[0-9.]+(?:e-?[0-9]+)?)\b')
+                    r'val_error_kph|val_relative_error_pct|val_tolerance_pct|val_types|val_on_person) (-?[0-9.]+(?:e-?[0-9]+)?)\b')
 # The brain's road type named right on validation on each type ("val_type_motorway 0.9500", brain_train._types_words).
 TYPE_METRIC = re.compile(r'\bval_type_([a-z0-9_]+) (-?[0-9.]+)\b')
 SECONDS = re.compile(r'\b([0-9]+)s$')

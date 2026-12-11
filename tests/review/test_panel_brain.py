@@ -170,6 +170,15 @@ def test_an_epoch_says_the_road_type_named_right_in_all_and_on_each_type():
     assert points[2]['val_error_kph'] == 9.1 and 'val_type' not in points[0]
 
 
+def test_only_epochs_scored_with_the_band_are_labelled_as_such():
+    log = LOG + ('brain_s0 epoch 3/40 train_loss 0.05 val_error_kph 7.86 val_accuracy 0.6250 '
+                 'val_tolerance_pct 10 val_relative_error_pct 13.25 on 8 frames 4s\n')
+    points = progress('train_brain', 'running', log)['curves']['brain_s0']['points']
+    assert 'val_tolerance_pct' not in points[0]
+    assert points[-1]['val_tolerance_pct'] == 10 and points[-1]['val_accuracy'] == .625
+    assert points[-1]['val_relative_error_pct'] == 13.25
+
+
 def test_the_reading_of_the_signs_moves_with_the_segments():
     head = LOG[:LOG.index('== 4/6')]
     result = progress('train_brain', 'running', head)
@@ -973,6 +982,30 @@ def replay_script(checkout):
     script.write_text('#!/usr/bin/env bash\necho "== Replay of the brain $1 on GPU ${NNSLR_GPU_INDEX:-0}: validation and test =="\n')
     script.chmod(0o755)
     return script
+
+
+def test_only_a_matching_replay_can_supply_a_missing_tolerance_score(root, checkout):
+    index = Panel(root, repo=checkout).models_index
+    run = root / 'runs' / 'test-brain-s0'
+    run.mkdir(parents=True)
+    (run / 'brain-last.pt').write_bytes(b'synthetic weights')
+    old = {'frames': 10, 'right': .2, 'mean_error_kph': 7.5}
+    scored = {**old, 'right': .6, 'right_2kph': .2, 'tolerance_pct': 10}
+    result = {'groups': ['signs'], 'speed_loss': {'tolerance_pct': 10},
+              'test': {'speed': old}, 'validation': {'speed': scored}}
+    (run / 'result.json').write_text(json.dumps(result))
+
+    def version():
+        return next(v for v in index.artifacts(('brain',))['brain'] if v['run'] == run.name)
+
+    assert version()['test'] == old
+    assert version()['validation'] == scored
+    for change in ({'ticks': 12}, {'right_2kph': .1}, {'mean_error_kph': 8}, {'tolerance_pct': 20}, {}):
+        replay = {'run': run.name, 'partition': 'test', 'situation': {'all': {**scored, 'ticks': 10, **change}}}
+        (run / 'replay-test.json').write_text(json.dumps(replay))
+        assert version()['test'] == (old if change else scored)
+    (run / 'replay-test.json').unlink()
+    assert version()['test'] == old
 
 
 def test_a_trained_brain_is_replayed_from_models_and_its_replay_shows_there(root, checkout):

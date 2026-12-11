@@ -412,10 +412,12 @@ def _type_key(limit, kind: str) -> str:
     return f"{int(limit) if limit > 0 else 'none'}|{kind}"
 
 
-def _errors(said, truth, baseline_said, cells, type_said=None) -> dict:
-    error = np.abs(said - truth)
-    if not len(error):
+def _errors(said, truth, baseline_said, cells, type_said=None, *, tolerance_pct=None) -> dict:
+    if not len(truth):
         return {'ticks': 0}
+    speed = _speed_measure(said, truth, tolerance_pct=tolerance_pct)
+    speed['ticks'] = speed.pop('frames')
+    error = np.abs(said - truth)
     moving = truth >= RELATIVE_SPEED_MIN_KPH
     relative = 100 * error[moving] / np.maximum((said[moving] + truth[moving]) / 2, RELATIVE_SPEED_MIN_KPH)
     by_place = {}
@@ -424,8 +426,8 @@ def _errors(said, truth, baseline_said, cells, type_said=None) -> dict:
     relative_by_place = {}
     for cell, value in zip(cells[moving], relative):
         relative_by_place.setdefault(cell, []).append(value)
-    found = {'ticks': int(len(error)), 'places': len(by_place), 'mean_error_kph': float(error.mean()),
-             'right': float((error <= RIGHT_KPH).mean()), 'p90_error_kph': float(np.percentile(error, 90)),
+    found = {**speed, 'places': len(by_place),
+             'p90_error_kph': float(np.percentile(error, 90)),
              'mean_error_by_place_kph': float(np.mean([np.mean(values) for values in by_place.values()])),
              'mean_relative_error_by_place_pct': float(np.mean([np.mean(values) for values in relative_by_place.values()]))
              if relative_by_place else None,
@@ -451,7 +453,8 @@ def situation_keys(groups: dict[str, np.ndarray]) -> np.ndarray:
     return np.char.add(np.char.add(keys, np.char.add(groups['type'].astype(str), ' | ')), groups['lead'].astype(str))
 
 
-def situation_metrics(drives, said_kph, partition: str, baseline: dict, type_baseline: dict | None = None) -> dict:
+def situation_metrics(drives, said_kph, partition: str, baseline: dict, type_baseline: dict | None = None, *,
+                      tolerance_pct: float | None = None) -> dict:
     """How well it holds the situation on one partition (#116), on the measured answered ticks as measure: the error by
     the number in force (NUMBER_STATES), by road type (the stored offline label, 'unknown' without one), by lead car
     (detected or not: none detected is not a free road), and by the three together; each against the baseline (the
@@ -497,7 +500,7 @@ def situation_metrics(drives, said_kph, partition: str, baseline: dict, type_bas
 
     def errors(mask):
         return _errors(data['said'][mask], data['truth'][mask], data['base'][mask], cells[mask],
-                       None if typed is None else typed[mask])
+                       None if typed is None else typed[mask], tolerance_pct=tolerance_pct)
 
     found = {'all': errors(np.ones(len(data['said']), dtype=bool)), 'by': {}}
     for name in ('state', 'type', 'lead'):
@@ -643,7 +646,8 @@ def run_replays(root, run_dir, merged_of, *, device, partitions=('validation', '
         log(f'== {partition}: {len(drives)} drives with {partition} frames ==')
         store = BrainFrameStore(_pictures(root, drives, dry_run=False, log=log), device) if model.picture else None
         results[partition] = _replay_partition(model, drives, store, groups, table, baseline, type_baseline, partition,
-                                               run_dir, device=device, log=log)
+                                               run_dir, device=device, log=log,
+                                               tolerance_pct=(result.get('speed_loss') or {}).get('tolerance_pct'))
         del store
         if str(device).startswith('cuda'):
             _torch().cuda.empty_cache()
@@ -651,7 +655,7 @@ def run_replays(root, run_dir, merged_of, *, device, partitions=('validation', '
 
 
 def _replay_partition(model, drives, store, groups, table, baseline, type_baseline, partition, run_dir, *, device,
-                      log=print) -> dict:
+                      log=print, tolerance_pct=None) -> dict:
     """run_replays on the drives of one partition."""
     decoded, responses, uses, skipped = [], [], [], 0
     for at, drive in enumerate(drives, 1):
@@ -679,7 +683,7 @@ def _replay_partition(model, drives, store, groups, table, baseline, type_baseli
              'number_use': number, 'responses': responses,
              'decoders': {partition: decoder_metrics(drives, decoded, partition)},
              'situation': situation_metrics(drives, [speeds['argmax'] for speeds in decoded], partition, baseline,
-                                            type_baseline),
+                                             type_baseline, tolerance_pct=tolerance_pct),
              'baseline': {str(key): value for key, value in baseline.items()}, 'type_baseline': type_baseline}
     found['decision'] = decision(found) if partition == 'validation' else None
     return found

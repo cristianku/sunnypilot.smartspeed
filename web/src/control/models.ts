@@ -226,6 +226,11 @@ export interface Metric {
   note?: string;
 }
 
+/** The score itself identifies its band. Early tolerance trainings still logged ±2 km/h. */
+export function brainBand(tolerance?: number): string {
+  return tolerance == null ? 'within 2 km/h' : `within ${tolerance}%`;
+}
+
 /** The numbers that judge a version, side by side (MetricTiles, the Models table): the cutter: a SignNet's speed signs
  * as the car reads them (its best 5 boxes a frame of score 0.3 or more), the speed signs and every sign found on the
  * test at its score (a detector passes on a couple of hundred boxes a frame at that score, SignNet a few), and the
@@ -303,10 +308,10 @@ export function metricsOf(version: ModelVersion): Metric[] {
   }
   if (version.role === 'brain') {
     const speed = (label: string, key: string, numbers: BrainNumbers | null): Metric => ({key, label, value: numbers?.right ?? null,
-      count: numbers?.frames ? thousands(numbers.frames) + ' frames' : '',
-      detail: numbers?.mean_error_kph == null ? '' : numbers.mean_error_kph.toFixed(1) + ' km/h off on average'});
-    return version.test === null ? [] : [speed('Right on the test', 'test', version.test),
-      speed('On validation', 'validation', version.validation)];
+      count: numbers?.frames ? brainBand(numbers.tolerance_pct) : '',
+      detail: numbers?.mean_error_kph == null ? '' : `${thousands(numbers.frames ?? 0)} frames · ${numbers.mean_error_kph.toFixed(1)} km/h off on average`});
+    return version.test === null ? [] : [speed('Test accuracy', 'test', version.test),
+      speed('Validation accuracy', 'validation', version.validation)];
   }
   const another = (numbers: typeof version.validation): Metric['count'] =>
     numbers?.other_road_support ? of(numbers.other_road_found, numbers.other_road_support) : '';

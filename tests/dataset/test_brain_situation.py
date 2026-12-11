@@ -22,6 +22,28 @@ def drive(partitions, kph):
 
 
 class SituationTest(unittest.TestCase):
+    def test_tolerance_scores_the_same_moving_frames_in_training_and_replay(self):
+        # 19 ↔ 21 is exactly 10%. The low-speed 5 → 6 must miss despite being within 2 km/h.
+        sample = drive(['test'] * 9 + ['train'], [110, 120, 19, 21, 45, 5, 100, 100, 0, 100])
+        sample['measured'] = np.array([True] * 7 + [False, True, True])
+        sample['speed_weight'][8] = 0
+        sample['stand_weight'] = np.array([0] * 8 + [1, 0])
+        predicted = np.array([115, 115, 21, 19, 50, 6, 0, 100, 0, 100])
+        outputs = [{'kph': predicted, 'works': None}]
+        original = brain_train.measure([sample], outputs, 'test', stand=True)
+        result = brain_train.measure([sample], outputs, 'test', stand=True, tolerance_pct=10)
+        replay = brain_replay.situation_metrics([sample], [predicted], 'test', {}, tolerance_pct=10)
+        self.assertEqual(result['stand'], original['stand'])
+        self.assertEqual(result['stand']['stopped_said_0'], 1)
+        self.assertEqual(result['speed']['frames'], 7)
+        for score in (result['speed'], result['no_gas'], replay['all'], replay['by']['state']['none yet']):
+            self.assertEqual(score['tolerance_pct'], 10)
+            self.assertEqual(score['right'], 4 / 7)
+            self.assertEqual(score['right_2kph'], 3 / 7)
+            self.assertEqual(score['right_2kph'], original['speed']['right'])
+            self.assertEqual(score['mean_error_kph'], original['speed']['mean_error_kph'])
+        self.assertIsNone(brain_train.measure([], [], 'test', tolerance_pct=10)['speed']['right'])
+
     def test_relative_error_weights_places_equally_and_reports_low_speeds_separately(self):
         sample = drive(['test'] * 7, [50, 40, 120, 110, 10, 5, 8])
         sample['cells'] = [(0, 0)] * 2 + [(1, 0)] * 3 + [(2, 0)] * 2
@@ -164,7 +186,21 @@ class SituationTest(unittest.TestCase):
                 self.assertEqual(test_digest['mean_relative_error_by_place_pct'],
                                  found['situation']['test']['all']['mean_relative_error_by_place_pct'])
 
-    def run_stubbed_epochs(self, keep, validation=True):
+    def test_tolerance_changes_reported_hits_but_not_the_kept_epoch(self):
+        from nnslr_tools.model_roles import brain_digest
+
+        log = []
+        result, _, _, _ = self.run_stubbed_epochs('best', speed_tolerance=True, log=log.append)
+        self.assertEqual(result['kept']['epoch'], 0)
+        self.assertEqual(result['history'][0]['validation'], result['validation']['speed'])
+        self.assertIn('val_accuracy 1.0000 val_tolerance_pct 10 ', next(line for line in log if 'epoch 1/3' in line))
+        for score in (brain_digest(result)['validation'], result['situation']['validation']['all'],
+                      result['validation_cold']['speed']):
+            self.assertEqual(score['right'], 1)
+            self.assertEqual(score['right_2kph'], .75)
+            self.assertEqual(score['tolerance_pct'], 10)
+
+    def run_stubbed_epochs(self, keep, validation=True, *, speed_tolerance=False, log=lambda _: None):
         import torch
         from nnslr_tools.brain_net import build_brain_net
 
@@ -202,7 +238,7 @@ class SituationTest(unittest.TestCase):
                                 epoch_drives=lambda drives, *_a: drives, FEATURES=4, HIDDEN=5):
                 result = brain_train.train_brain(root, run, None, epochs=3, device=device, works=False, types=False,
                                                  road=False, applicability=False, picture=False, balance=True,
-                                                 keep=keep, log=lambda _: None)
+                                                 keep=keep, speed_tolerance=speed_tolerance, log=log)
             self.assertEqual(json.loads((run / 'result.json').read_text()), result)
             return (result, torch.load(run / brain_train.CHECKPOINT, weights_only=False),
                     torch.load(run / brain_train.BEST_CHECKPOINT, weights_only=False), weights_seen)

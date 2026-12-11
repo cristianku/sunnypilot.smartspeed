@@ -19,8 +19,8 @@ carries it: never its picture, never its answer.
 The measure (measure), at the end on train, validation and test, frames with an answer only; train against test is the gap
 between roads seen and not seen:
 
-- speed: right (within RIGHT_KPH of the answer: at a km/h a class nobody says the dashboard's speed to the km/h, and on the
-  5 km/h table of the brains before it is the same as the class itself), and the mean error in km/h, on all of them and on
+- speed: right (within the symmetric training tolerance if enabled, otherwise within RIGHT_KPH of the answer; the
+  former also keeps right_2kph for comparison), and the mean error in km/h, on all of them and on
   those without gas in the last second: the frames where the driver gives nothing away, so a network that follows the pedal
   shows here;
 - speeds_said: every speed the network said there: one alone is a network that learned only how often each speed comes;
@@ -367,11 +367,16 @@ def predict(model, drive: dict, store: BrainFrameStore | None, *, chunk: int, de
     return found
 
 
-def _speed_measure(said: np.ndarray, truth: np.ndarray) -> dict:
-    if not len(truth):
-        return {'frames': 0, 'right': None, 'mean_error_kph': None}
+def _speed_measure(said: np.ndarray, truth: np.ndarray, *, tolerance_pct: float | None = None) -> dict:
+    """Score decoded speeds on moving answers. The inclusive band is the zero-cost region of brain_loss."""
     error = np.abs(said - truth)
-    return {'frames': int(len(truth)), 'right': float((error <= RIGHT_KPH).mean()), 'mean_error_kph': float(error.mean())}
+    strict = float((error <= RIGHT_KPH).mean()) if len(truth) else None
+    found = {'frames': len(truth), 'right': strict, 'mean_error_kph': float(error.mean()) if len(truth) else None}
+    if tolerance_pct is not None:
+        # Multiply through by the midpoint: no division by zero, rounding or 10 km/h floor at low speeds.
+        inside = 200.0 * error <= tolerance_pct * (said + truth)
+        found.update(tolerance_pct=tolerance_pct, right_2kph=strict, right=float(inside.mean()) if len(truth) else None)
+    return found
 
 
 def _validation_rank(absolute: float | None, relative: float | None) -> tuple[bool, float]:
@@ -390,26 +395,28 @@ def _one_speed(truth: np.ndarray) -> dict:
     return {'kph': int(kph), 'mean_error_kph': float(np.abs(truth - kph).mean())}
 
 
-def _follow_the_sign(said: np.ndarray, truth: np.ndarray, number: np.ndarray) -> dict:
+def _follow_the_sign(said: np.ndarray, truth: np.ndarray, number: np.ndarray, *, tolerance_pct=None) -> dict:
     """The frames with a number in force (-1: none): that number said there, and the network on the same frames."""
     held = number >= 0
-    return {'sign': _speed_measure(number[held], truth[held]), 'network': _speed_measure(said[held], truth[held])}
+    return {'sign': _speed_measure(number[held], truth[held], tolerance_pct=tolerance_pct),
+            'network': _speed_measure(said[held], truth[held], tolerance_pct=tolerance_pct)}
 
 
-def _far_from_own_speed(said: np.ndarray, truth: np.ndarray, own: np.ndarray) -> dict:
+def _far_from_own_speed(said: np.ndarray, truth: np.ndarray, own: np.ndarray, *, tolerance_pct=None) -> dict:
     """The frames where following the car is the wrong answer. An unknown speed (NaN) is not among them."""
     far = np.abs(own - truth) >= OWN_SPEED_GAP_KPH
     said, truth, own = said[far], truth[far], own[far]
     nearer = float((np.abs(said - own) < np.abs(said - truth)).mean()) if far.any() else None
-    return {**_speed_measure(said, truth), 'nearer_own_speed': nearer}
+    return {**_speed_measure(said, truth, tolerance_pct=tolerance_pct), 'nearer_own_speed': nearer}
 
 
-def _in_blocks(said: np.ndarray, truth: np.ndarray, own: np.ndarray) -> dict:
+def _in_blocks(said: np.ndarray, truth: np.ndarray, own: np.ndarray, *, tolerance_pct=None) -> dict:
     """The frames inside a block with a speed: the network against the block's, and how often it said the car's instead,
     where the two are apart. An unknown speed of the car (NaN) is not among those."""
     apart = np.abs(own - truth) > RIGHT_KPH
     copied = (np.abs(said - own) <= RIGHT_KPH) & (np.abs(said - truth) > RIGHT_KPH)
-    return {**_speed_measure(said, truth), 'copy_own_speed': float(copied[apart].mean()) if apart.any() else None}
+    return {**_speed_measure(said, truth, tolerance_pct=tolerance_pct),
+            'copy_own_speed': float(copied[apart].mean()) if apart.any() else None}
 
 
 def _site(drive: dict, said: dict, mark: dict, truth: np.ndarray, asked: np.ndarray) -> dict:
@@ -466,7 +473,8 @@ def _stand_words(found: dict | None) -> str:
             f"moving said 0 {share(found['moving_said_0'])} of {found['moving']}")
 
 
-def measure(drives: list[dict], answers: list[dict], partition: str, stand: bool = False) -> dict:
+def measure(drives: list[dict], answers: list[dict], partition: str, stand: bool = False, *,
+            tolerance_pct: float | None = None) -> dict:
     """What the network is worth on one partition: see the module's text. stand: a brain trained to stand, measured on
     its stops too ('stand': _stand_measure); 'speed' and every other measure stay on the moving frames, as for any
     brain."""
@@ -515,17 +523,19 @@ def measure(drives: list[dict], answers: list[dict], partition: str, stand: bool
     free, works_frames, blocked = (np.concatenate(part or [[]]).astype(bool) for part in (free, works_frames, blocked))
     road_frames = {kind: np.concatenate(part or [[]]).astype(bool) for kind, part in road_frames.items()}
     type_all = np.concatenate(type_all or [[]]).astype(np.int64)
-    return {'speed': _speed_measure(said_all, truth_all), 'speeds_said': sorted({int(kph) for kph in said_all}),
-            'one_speed': _one_speed(truth_all), 'follow_the_sign': _follow_the_sign(said_all, truth_all, number_all),
-            'no_gas': _speed_measure(said_all[free], truth_all[free]),
-            'far_from_own_speed': _far_from_own_speed(said_all, truth_all, own_all),
-            'in_works': _speed_measure(said_all[works_frames], truth_all[works_frames]),
-            'in_blocks': _in_blocks(said_all[blocked], truth_all[blocked], own_all[blocked]),
+    score = partial(_speed_measure, tolerance_pct=tolerance_pct)
+    return {'speed': score(said_all, truth_all), 'speeds_said': sorted({int(kph) for kph in said_all}),
+            'one_speed': _one_speed(truth_all),
+            'follow_the_sign': _follow_the_sign(said_all, truth_all, number_all, tolerance_pct=tolerance_pct),
+            'no_gas': score(said_all[free], truth_all[free]),
+            'far_from_own_speed': _far_from_own_speed(said_all, truth_all, own_all, tolerance_pct=tolerance_pct),
+            'in_works': score(said_all[works_frames], truth_all[works_frames]),
+            'in_blocks': _in_blocks(said_all[blocked], truth_all[blocked], own_all[blocked], tolerance_pct=tolerance_pct),
             'works': _told(hits, told), 'sites': sites,
             'road': {kind: _told(*road_hits[kind]) for kind in kinds},
-            'in_road': {kind: _speed_measure(said_all[road_frames[kind]], truth_all[road_frames[kind]]) for kind in kinds},
+            'in_road': {kind: score(said_all[road_frames[kind]], truth_all[road_frames[kind]]) for kind in kinds},
             'types': _types_measure(type_said, type_truth),
-            'in_type': {kind: _speed_measure(said_all[type_all == column], truth_all[type_all == column])
+            'in_type': {kind: score(said_all[type_all == column], truth_all[type_all == column])
                         for column, kind in enumerate(ROAD_TYPES) if (type_all == column).any()},
             'applicability': _applicability_measure(drives, answers, partition),
             **({'stand': _stand_measure(drives, answers, partition)} if stand else {})}
@@ -769,7 +779,7 @@ def _types_in_train(drives: list[dict], log) -> None:
 
 
 def _swapped_measure(model, drives: list[dict], answers: list[dict], partition: str, groups: tuple[str, ...], store: BrainFrameStore | None, *,
-                     chunk: int, device) -> dict:
+                     chunk: int, device, tolerance_pct=None) -> dict:
     """follow_the_sign on the frames of a partition whose number was swapped, and how many answers moved: see the module's
     text."""
     held, said, moved = [], [], 0
@@ -782,7 +792,7 @@ def _swapped_measure(model, drives: list[dict], answers: list[dict], partition: 
             said.append(predict(model, held[-1], store, chunk=chunk, device=device))
             asked = (loss_weights(held[-1], partition)[0] > 0) & _in_force(held[-1]['inputs']['signs']) & _measured(drive)
             moved += int((np.abs(said[-1]['kph'][asked] - before['kph'][asked]) > RIGHT_KPH).sum())
-    return {**measure(held, said, partition)['follow_the_sign'], 'moved': moved}
+    return {**measure(held, said, partition, tolerance_pct=tolerance_pct)['follow_the_sign'], 'moved': moved}
 
 
 def _spoken(speeds: list[int]) -> str:
@@ -1114,6 +1124,8 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                                   'loss_weight': FUTURE_SPEED_LOSS_WEIGHT}
     if speed_tolerance:
         source['speed_loss'] = {'tolerance_pct': SPEED_TOLERANCE * 100}
+    tolerance_pct = source['speed_loss'].get('tolerance_pct')
+    score_partition = partial(measure, stand=stand, tolerance_pct=tolerance_pct)
     start = None
     if init_from is not None:
         start = brain_start(torch, model, Path(init_from), source)
@@ -1130,9 +1142,10 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
                             steps=DRY_STEPS if dry_run else None, road_pos_weight=kinds_pos_weight,
                             sign_pos_weight=sign_pos_weight, **({'speed_tolerance': True} if speed_tolerance else {}))
         answers = [predict(model, drive, store, chunk=chunk, device=device) for drive in drives]
-        validation = measure(drives, answers, 'validation', stand)
+        validation = score_partition(drives, answers, 'validation')
         score = validation['speed']['mean_error_kph']
-        situation = situation_metrics(drives, [said['kph'] for said in answers], 'validation', baseline).get('all', {})
+        situation = situation_metrics(drives, [said['kph'] for said in answers], 'validation', baseline,
+                                      tolerance_pct=tolerance_pct).get('all', {})
         by_place = situation.get('mean_error_by_place_kph')
         relative = situation.get('mean_relative_error_by_place_pct')
         current = {'epoch': epoch, 'validation_error_by_place_kph': by_place,
@@ -1160,8 +1173,9 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
         # validation, on all and on each type.
         right, spoken = validation['speed']['right'], validation['speeds_said']
         relative_words = '' if relative is None else f' val_relative_error_pct {relative:.2f}'
+        band = '' if tolerance_pct is None else f' val_tolerance_pct {tolerance_pct:g}'
         log(f'{name} epoch {epoch + 1}/{epochs} train_loss {error:.4f} val_error_kph {"-" if score is None else f"{score:.2f}"} '
-            f'val_accuracy {"-" if right is None else f"{right:.4f}"}{relative_words}{_types_words(validation["types"])}'
+            f'val_accuracy {"-" if right is None else f"{right:.4f}"}{band}{relative_words}{_types_words(validation["types"])}'
             f'{_applicability_words(validation["applicability"])} '
             f'on {validation["speed"]["frames"]} frames '
             f'(always {validation["one_speed"]["kph"]}: {validation["one_speed"]["mean_error_kph"]}, '
@@ -1187,14 +1201,15 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
         score_words = f'{relative:.2f}% ({score_words})'
     log(f'Kept epoch {kept["epoch"] + 1}: validation error by place {score_words}.')
     cold = [predict(model, drive, store, chunk=chunk, device=device, cold=True) for drive in drives]
-    swapped_measure = partial(_swapped_measure, model, drives, answers, groups=groups, store=store, chunk=chunk, device=device)
+    swapped_measure = partial(_swapped_measure, model, drives, answers, groups=groups, store=store, chunk=chunk,
+                              device=device, tolerance_pct=tolerance_pct)
     # Of a brain that learns the map's limit: the same drives with no map on any frame, as past a border with no map.
     no_map = {}
     if MAP_GROUP in groups:
         blind = [without_map(drive, groups) for drive in drives]
         said = [predict(model, drive, store, chunk=chunk, device=device) for drive in blind]
-        no_map = {'validation_no_map': measure(blind, said, 'validation', stand),
-                  'test_no_map': measure(blind, said, 'test', stand)}
+        no_map = {'validation_no_map': score_partition(blind, said, 'validation'),
+                  'test_no_map': score_partition(blind, said, 'test')}
     table = [int(round(value)) for value in model.class_kph.tolist()]
     # What the number's path holds, at the start and at the epoch kept: beside test_swapped, whether it was learnt.
     trust = {'start': trust_start, 'kept': trust_size(model)}
@@ -1210,18 +1225,20 @@ def train_brain(data_root: Path, run_dir: Path, merged_of, *, pool: str = 'grid'
               'rate_hz': source['rate_hz'],
               'hidden': HIDDEN, 'kph': {'from': table[0], 'to': table[-1], 'step': table[1] - table[0] if len(table) > 1 else 0},
               'plates': plates, 'hours': hours, 'wet': wet, 'dry_run': dry_run,
-               'seed': seed, 'right_kph': RIGHT_KPH, 'history': history,
+              'seed': seed, 'history': history,
+              **({'right_kph': RIGHT_KPH} if tolerance_pct is None else {'right_tolerance_pct': tolerance_pct}),
                **({'future_speed': {**source['future_speed'], 'validation': history[kept['epoch']]['future_speed'],
                                     'train': measure_future_speed(drives, answers, 'train', stand)}} if future_speed else {}),
               'split_sha256': source['split'], 'start': start,
               'sign_networks': {part: sign_networks[part] for part in ('cutter', 'classifier', 'decider')
                                 if sign_networks.get(part)} if sign_networks is not None else None,
               'answers': {drive['route']: int((drive['speed_weight'] > 0).sum()) for drive in drives},
-              'train': measure(drives, answers, 'train', stand), 'validation': measure(drives, answers, 'validation', stand),
-              'test': measure(drives, answers, 'test', stand), 'validation_cold': measure(drives, cold, 'validation', stand),
-              'test_cold': measure(drives, cold, 'test', stand),
+              'train': score_partition(drives, answers, 'train'), 'validation': score_partition(drives, answers, 'validation'),
+              'test': score_partition(drives, answers, 'test'), 'validation_cold': score_partition(drives, cold, 'validation'),
+              'test_cold': score_partition(drives, cold, 'test'),
               'validation_swapped': swapped_measure('validation'), 'test_swapped': swapped_measure('test'), **no_map}
-    result['situation'] = {part: situation_metrics(drives, [said['kph'] for said in answers], part, baseline, type_baseline)
+    result['situation'] = {part: situation_metrics(drives, [said['kph'] for said in answers], part, baseline, type_baseline,
+                                                 tolerance_pct=tolerance_pct)
                            for part in ('validation', 'test')}
     (run_dir / RESULT).write_text(json.dumps(result, indent=2), encoding='utf-8')
     log(_trust_text(number_path, trust['start'], trust['kept'], result['test_swapped']))

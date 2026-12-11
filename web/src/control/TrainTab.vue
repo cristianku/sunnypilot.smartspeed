@@ -26,7 +26,7 @@ import JobProgress from './JobProgress.vue';
 import MapillaryChoices from './MapillaryChoices.vue';
 import {CHARTED_ACTIONS, JOB_STATE, jobOf, PIPELINE_ACTIONS, startedWhen, terminalActivities, twoGpusTip} from './jobs';
 import {pct} from './evaluate';
-import {sizeText, useModels} from './models';
+import {brainBand, sizeText, useModels} from './models';
 import {useNetworkStart} from './network-start';
 import NetworkStartPicker from './NetworkStartPicker.vue';
 import {useSignNetworks} from './sign-networks';
@@ -129,7 +129,8 @@ function headlineOf(version: ModelVersion): {value: string; text: string} | null
     if (version.test) return {value: pct(version.test.accuracy), text: 'test signs read right'};
     return null;
   }
-  if (version.role === 'brain') return version.test ? {value: pct(version.test.right), text: 'speed right on the test'} : null;
+  if (version.role === 'brain') return version.test ? {value: pct(version.test.right),
+    text: `speed ${brainBand(version.test.tolerance_pct)} on the test`} : null;
   return null;
 }
 const latestHeadline = computed(() => sectionLatest.value ? headlineOf(sectionLatest.value) : null);
