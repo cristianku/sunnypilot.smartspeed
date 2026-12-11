@@ -1130,6 +1130,18 @@ class ModelIndex:
         # Its replay (Models › brain › Replay), when it was run: validation and test.
         replay = {part: self._read(run, f'replay-{part}.json', brain_replay_digest, problems)
                   for part in ('validation', 'test')}
+
+        def score(part: str) -> dict | None:
+            # A replay reconstructed with the original labels survives Replay on today's edited labels (#171).
+            # It must pass the same checks as a regular replay. New trainings already record the score themselves.
+            if _dig(trained, ('speed_loss', 'tolerance_pct')) is not None and _dig(trained, (part, 'tolerance_pct')) is None:
+                original = self._read(run, f'replay-original-{part}.json', brain_replay_digest, problems)
+                if original:
+                    verified = _brain_score(trained, original, name, part)
+                    if verified and 'tolerance_pct' in verified:
+                        return verified
+            return _brain_score(trained, replay[part], name, part)
+
         entry = self._base('brain', name, BRAIN_PART, checkpoint, result, problems)
         seed = trained.get('seed')
         detail = ('says the speed to hold' + (' · without the picture (offline only)' if trained.get('picture') is False else '')
@@ -1148,8 +1160,7 @@ class ModelIndex:
                                                             'road_sign_kinds', 'number_path', 'picture', 'balance', 'keep',
                                                              'kept', 'stand', 'stand_measure', 'speed_loss')},
                       'epochs': trained.get('epochs'), 'epochs_run': trained.get('epochs'),
-                      'validation': _brain_score(trained, replay['validation'], name, 'validation'),
-                      'test': _brain_score(trained, replay['test'], name, 'test'),
+                      'validation': score('validation'), 'test': score('test'),
                        'test_no_map': trained.get('test_no_map'), 'situation': trained.get('situation'),
                        'replay': replay if any(replay.values()) else None})
         return entry

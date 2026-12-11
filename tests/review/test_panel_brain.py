@@ -1006,6 +1006,16 @@ def test_only_a_matching_replay_can_supply_a_missing_tolerance_score(root, check
         assert version()['test'] == (old if change else scored)
     (run / 'replay-test.json').unlink()
     assert version()['test'] == old
+    # A later replay can cover more frames after the driver fills gaps in the road types.
+    original = run / 'replay-original-test.json'
+    original.write_text(json.dumps(replay))
+    current = {**replay, 'situation': {'all': {**scored, 'ticks': 12, 'right': .5}}}
+    (run / 'replay-test.json').write_text(json.dumps(current))
+    assert version()['test'] == scored
+    assert version()['replay']['test']['speed']['frames'] == 12
+    for invalid in ({'run': 'other-brain-s0'}, {'partition': 'validation'}, {'situation': current['situation']}):
+        original.write_text(json.dumps({**replay, **invalid}))
+        assert version()['test'] == old
 
 
 def test_a_trained_brain_is_replayed_from_models_and_its_replay_shows_there(root, checkout):
