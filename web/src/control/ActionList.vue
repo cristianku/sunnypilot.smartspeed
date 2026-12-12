@@ -12,11 +12,17 @@ const props = defineProps<{items: [name: ActionName, text: string][]; actions: P
   tip?: string | undefined}>();
 defineEmits<{run: [name: ActionName, state: ActionState]}>();
 
+// Keep the training buttons identifiable even on the first status read after a restart.
+const TRAIN_LABELS: Partial<Record<ActionName, string>> = {
+  train_cutter: 'Train the cutter', train_classifier: 'Train the classifier', train_brain: 'Train the brain',
+};
+
 const rows = computed(() => {
   const actions = props.actions;
   return props.items.map(([name, text]) => {
     const state = actions?.[name] ?? null;
     const reason = state && !state.allowed && state.reason ? sentence(state.reason) : '';
+    if (!state && TRAIN_LABELS[name]) text = 'Checking availability…';
     return {name, text, state, reason, title: props.tip ? text + '\n' + props.tip : text};
   });
 });
@@ -31,7 +37,7 @@ const rows = computed(() => {
               @click="row.state && $emit('run', row.name, row.state)">
         <span class="act-icon"><Icon :name="ACTION_ICON[row.name]"/></span>
         <span class="act-body">
-          <span class="act-label" :id="'act-label-' + row.name">{{ row.state?.label ?? '…' }}</span>
+          <span class="act-label" :id="'act-label-' + row.name">{{ row.state?.label ?? TRAIN_LABELS[row.name] ?? '…' }}</span>
           <span class="act-text" :id="'act-text-' + row.name">{{ row.text }}</span>
           <span v-if="row.reason" class="act-reason" :id="'act-reason-' + row.name">{{ row.reason }}</span>
         </span>

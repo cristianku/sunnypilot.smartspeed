@@ -273,16 +273,21 @@ const charted = computed((): {progress: Progress; running: boolean} | null => {
   }
   return {progress: {...value.progress, curves: updated}, running};
 });
-/** What every dashcam drive with its logs read, each whole, gives the brain
- * today (his speed, the blocks of Speed review as its corrections), asked when its section opens and when a training of it ends (about 10 s on the server:
- * never with the status). */
+/** Counting all the drives is expensive. Wait for the first status before asking, so opening Brain
+ * doesn't compete with its start button or count twice when the last job arrives. The progress
+ * view doesn't use the counts; fetch them when the form returns. */
 const brainLabels = shallowRef<BrainLabels | null>(null);
-watch([section, () => jobFor('brain')?.state], async ([value]) => {
-  if (value !== 'brain') return;
+let counting = false;
+watch(() => section.value === 'brain' && props.status !== null && bigJob.value?.state !== 'running'
+  && !sectionActivities.value.length, async (showForm) => {
+  if (!showForm || counting) return;
+  counting = true;
   try {
     brainLabels.value = await api<BrainLabels>('/api/panel/brain-labels');
   } catch (problem) {
     brainLabels.value = {problem: messageOf(problem)};
+  } finally {
+    counting = false;
   }
 }, {immediate: true});
 /** Drives saved as the same as a run no longer in the list (#161): every dashcam drive. */
