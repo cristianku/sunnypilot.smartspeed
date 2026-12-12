@@ -304,7 +304,7 @@ echo "speed tolerance: $([[ "$SPEED_TOLERANCE" == "1" ]] && echo "10% of moving 
 if [[ -n "$ROUTES_FROM" ]]; then
   echo "drives:       the same as $ROUTES_FROM"
 else
-  echo "drives:       every dashcam drive and reviewed intervals of assisted drives"
+  echo "drives:       every dashcam drive and selected intervals of assisted drives"
 fi
 echo "output:       $(printf "$RUN_ROOT-s%s " "${SEEDS[@]}")"
 echo "data root:    $DATA_ROOT"

@@ -238,12 +238,12 @@ def machine_held(merged: dict | None, ns) -> list[bool]:
 
 
 def dashcam_drive(summary: dict | None) -> bool:
-    """Whether the brain learns from a drive, by its scan's summary (DriveReviewStore.summary): openpilot was passive in
+    """Whether the brain learns from the whole drive, by its scan's summary: openpilot was passive in
     every carParams of it, so he drove alone, and selfdriveState never said engaged. Passive is sunnylink › Toggles ›
     "Enable sunnypilot" off (OpenpilotEnabledToggle) or a car in dashcamOnly (selfdrive/car/card.py), read once a route.
     An extract older than carParams.passive (drive_extract, before 8 Nov 2026) says dashcamOnly instead: the toggle was on
     in every log until then, so it is the same. A drive without carParams is not one. The sign classifier learns from
-    every drive; the brain and Speed review's list only from these."""
+    every drive; on assisted drives only selected interventions supply speed targets."""
     summary = summary or {}
     car = (summary.get('meta') or {}).get('car') or {}
     passive = car.get('passive', car.get('dashcam_only'))
@@ -701,15 +701,17 @@ def _span_of(drives: DriveReviewStore, route: str) -> tuple[int, int] | None:
     return summary['t0_ns'], summary['span_ns'][1]
 
 
-def _writable_span(drives: DriveReviewStore, route: str) -> tuple[int, int]:
-    """The span of a drive Speed review writes on (blocks, roadworks, kinds of road, road types): only a dashcam drive
-    (dashcam_drive), the only ones the brain learns from; on the others Speed review is off (#69): its Signs side stays."""
+def _writable_span(drives: DriveReviewStore, route: str, *, road_event=None) -> tuple[int, int]:
+    """Road annotations belong to the original drive. Whole-drive speed blocks remain dashcam-only."""
     span = _span_of(drives, route)
     if span is None:
         raise SpeedReviewError(404, 'not_scanned', 'This drive has no scanned logs.')
     if not dashcam_drive(drives.summary(route)):
-        raise SpeedReviewError(409, 'not_dashcam', 'sunnypilot was on in this drive: Speed review is off on it, the '
-                               'brain learns only drives with sunnypilot off.')
+        if isinstance(road_event, str):
+            from nnslr_tools.interventions import queue
+            if any(row['event'] == road_event for row in queue(store_for(drives.root), drives, route)['events']):
+                return span
+        raise SpeedReviewError(409, 'not_dashcam', 'sunnypilot was on in this drive: open an intervention to edit it.')
     return span
 
 
@@ -846,7 +848,8 @@ def drive_view(store: SpeedReviewStore, drives: DriveReviewStore, route: str) ->
         view.update(speed=speed_curve(merged, span), held=held_spans(merged, span), span_ns=list(span),
                      total_s=round((span[1] - span[0]) / NS, 1),
                      road_types=road_type_stretches(road_type_frames(store.root, route, merged), span[1]))
-        if view['dashcam']:
+        from nnslr_tools.interventions import review_scope
+        if view['dashcam'] or review_scope(drives.summary(route)) == 'eligible':
             view['junction_suggestions'] = junction_suggestions(store, route, merged, span, view['road'])
     return view
 
@@ -916,7 +919,7 @@ def save_block(store: SpeedReviewStore, drives: DriveReviewStore, route: str, bo
 
 def save_works(store: SpeedReviewStore, drives: DriveReviewStore, route: str, body: dict, reviewer: str) -> dict:
     """A person's tap on the roadworks: checks it against the drive, applies it, and answers with the drive as it is now."""
-    span = _writable_span(drives, route)
+    span = _writable_span(drives, route, road_event=body.get('intervention'))
     tap, at, base = works_tap(body, span)
     store.tap_works(route, tap, at, span[1], base, reviewer)
     return drive_view(store, drives, route)
@@ -925,7 +928,7 @@ def save_works(store: SpeedReviewStore, drives: DriveReviewStore, route: str, bo
 def save_road(store: SpeedReviewStore, drives: DriveReviewStore, route: str, body: dict, reviewer: str) -> dict:
     """A person's tap on a kind of road ({kind, tap, at_ns, base_revision}, as save_works): checks it against the drive,
     applies it, and answers with the drive as it is now."""
-    span = _writable_span(drives, route)
+    span = _writable_span(drives, route, road_event=body.get('intervention'))
     kind = body.get('kind')
     if not isinstance(kind, str):
         raise SpeedReviewError(400, 'bad_kind', 'kind is the name of a kind of road.')
@@ -945,7 +948,7 @@ def save_road_type(store: SpeedReviewStore, drives: DriveReviewStore, route: str
     the whole stretch of the page the frame shown is in ({at_ns}: road_type_stretches), or from one frame to another
     ({from_ns, to_ns}, in either order: the frames of the map shown at those times, both kept): checks it against the
     drive, keeps it (SpeedReviewStore.set_road_type), and answers with the drive as it is now."""
-    span = _writable_span(drives, route)
+    span = _writable_span(drives, route, road_event=body.get('intervention'))
     road_type = body.get('road_type')
     if 'road_type' not in body or (road_type is not None and road_type not in road_types.ROAD_TYPES):
         raise SpeedReviewError(400, 'bad_road_type', 'road_type is one of ' + ', '.join(road_types.ROAD_TYPES)

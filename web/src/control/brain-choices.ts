@@ -158,7 +158,7 @@ export function useBrainChoices() {
   /** What the seeds are, on their choice. */
   const seedsNote = 'Seed 0 alone, or three networks that differ only by chance, to compare in Models, in three times the time.';
   /** What Drives is, on its choice. */
-  const drivesNote = 'Whole dashcam drives and reviewed intervention intervals, or only the drives an earlier run used.';
+  const drivesNote = 'Whole dashcam drives and automatic driver intervals, including your edits, or only the drives an earlier run used.';
   /** What Stand still is, on its choice. */
   const standNote = 'On: the brain also says 0 km/h where the car stood, and learns it from your stops (classes 0 to 200). '
     + 'Off: it learns only while moving, as every brain before. The car shows such a brain’s status in shadow mode; '

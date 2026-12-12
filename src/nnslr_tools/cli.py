@@ -1701,7 +1701,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_road.add_argument("--all", action="store_true", help="every route with GPS positions (nnslr gps)")
     p_road.add_argument("--data-root", help="default: NNSLR_DATA_ROOT or <repo>/data")
     p_road.set_defaults(func=_cmd_road_types)
-    p_interventions = sub.add_parser("interventions", help="find manual longitudinal interventions in scanned drives for Speed review")
+    p_interventions = sub.add_parser("interventions", help="refresh automatic driver speed intervals from scanned assisted drives")
     p_interventions.add_argument("--data-root", help="default: NNSLR_DATA_ROOT or <repo>/data")
     p_interventions.set_defaults(func=_cmd_interventions)
 
@@ -1713,16 +1713,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_tunnels.add_argument("--dry-run", action="store_true", help="print the tunnels found, write nothing")
     p_tunnels.add_argument("--data-root", help="default: NNSLR_DATA_ROOT or <repo>/data")
     p_tunnels.set_defaults(func=_cmd_tunnels)
-    p_brain = sub.add_parser("brain-targets", help="what the brain's training gets today from every dashcam drive "
-                                                   "(sunnypilot off) with its logs read and its frames, each whole: "
+    p_brain = sub.add_parser("brain-targets", help="what the brain's training gets from whole dashcam drives "
+                                                   "and selected interventions on assisted drives: "
                                                    "per partition and per drive the frames "
                                                    "with a speed (the driver's own, or a block's of Speed review), "
                                                    "and with an answer on roadworks, "
                                                    "and why the others are out. Reads only: it writes nothing and "
                                                    "trains nothing")
-    p_brain.add_argument("--route", action="append", help="route id; repeat for more. Default: every drive the brain "
-                                                          "learns from (every dashcam drive with its logs read to the "
-                                                          "end and its frames)")
+    p_brain.add_argument("--route", action="append", help="route id; repeat for more. Default: every eligible drive")
     p_brain.add_argument("--json", action="store_true", help="the same as JSON")
     p_brain.add_argument("--no-road-types", action="store_true",
                          help="as a training with --no-road-types: the seconds without a road type answer too")
@@ -1779,8 +1777,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_regression_networks.add_argument("--brains", required=True, help="the runs of the brains, separated by commas")
     p_regression_networks.add_argument("--data-root", help="default: NNSLR_DATA_ROOT or <repo>/data")
     p_regression_networks.set_defaults(func=_cmd_regression_sign_networks)
-    p_brain_net = sub.add_parser("train-brain", help="train the brain on every dashcam drive with its logs read, "
-                                                     "each whole (GPU, "
+    p_brain_net = sub.add_parser("train-brain", help="train the brain on whole dashcam drives and selected "
+                                                     "interventions on assisted drives (GPU, "
                                                      ".venv-gpu): the speed to hold, the driver's own corrected by the "
                                                      "blocks of Speed review, with the roadworks and the kinds of road "
                                                      "as tasks of the same network, "
@@ -1789,8 +1787,8 @@ def build_parser() -> argparse.ArgumentParser:
                                                      "into --run-dir")
     p_brain_net.add_argument("--run-dir", required=True, help="the folder of this run")
     p_brain_net.add_argument("--route", action="append",
-                             help="route id; repeat for more: only these drives, those still dashcam drives with their "
-                                  "logs read (scripts/run_brain.sh passes the drives of its start to every seed). Default: every "
+                             help="route id; repeat for more: only these drives, if still eligible "
+                                  "(scripts/run_brain.sh passes the drives of its start to every seed). Default: every "
                                   "drive the brain learns from")
     p_brain_net.add_argument("--no-works", action="store_true", help="the comparison: the same training without the roadworks")
     p_brain_net.add_argument("--no-road", action="store_true",
@@ -2019,8 +2017,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "chosen (with --labelled: scripts/run_brain.sh passes the drives of its start; "
                                    "--certified always takes its own)")
     p_road_signs.add_argument("--labelled", action="store_true",
-                              help="every drive the brain learns from (every dashcam drive with its logs read to "
-                                   "the end and its frames) "
+                              help="every drive the brain learns from (dashcam drives and drives with interventions) "
                                    "instead of those with road types, with the brain's pictures: what the brain "
                                    "needs (scripts/run_brain.sh)")
     p_road_signs.add_argument("--certified", action="store_true",

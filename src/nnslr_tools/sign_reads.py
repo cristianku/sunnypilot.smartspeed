@@ -122,9 +122,14 @@ def extract_reads(root: Path, route: str, *, ffmpeg: str | None = None, ffprobe:
     store = drive_review.DriveReviewStore(root)
     current = store.scan_state(route)
     state = current['state']
-    if scan and store.needs_scan(route, current):
+    fresh = scan and store.needs_scan(route, current)
+    if fresh:
         state = store.scan(route)['state']
     merged = store.merged(route)
+    if scan and not fresh and merged and state in ('done', 'no_episodes'):
+        # A scan can predate automatic selection. Prepare again also refreshes those drives.
+        from nnslr_tools import interventions
+        interventions.index_drive(root, route, store.summary(route), merged)
     reads = read_frames(merged) if merged else {}
     videos = {identity.segment_index: directory for identity, directory in discover_segment_dirs(root / 'raw/routes' / route)}
     summary = {'route': route, 'logs': state, 'reads': sum(len(items) for items in reads.values()),

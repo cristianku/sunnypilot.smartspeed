@@ -195,7 +195,7 @@ onBeforeUnmount(() => {
           <div class="bd-labels" data-block="labels-car">
             <h5>Compared with</h5>
             <ul>
-              <li><strong>Your speed</strong> recorded on dashcam drives, corrected in Speed review</li>
+              <li><strong>Your speed</strong> on dashcam drives and during interventions, with your Speed review corrections</li>
             </ul>
           </div>
         </div>

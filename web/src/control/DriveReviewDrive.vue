@@ -40,7 +40,7 @@ import StageGrip from './StageGrip.vue';
 import {type ControlTab, goTo} from './tabs';
 
 const props = withDefaults(defineProps<{route: string; readOnly: boolean; tab: ControlTab; backLabel: string; backItem?: string; backDrive?: string | null;
-  backHref?: string | null;
+  backHref?: string | null; playRange?: readonly [number, number] | null;
   simpleLanes?: boolean; rates?: readonly number[]; startZoom?: Zoom; sharp?: boolean; carKph?: number | null;
   localSpeedUnits?: boolean; usFrame?: boolean;
   pickMap?: boolean; arrows?: boolean; limits?: boolean; fullScreen?: boolean; sharpBase?: string | null}>(), {simpleLanes: false,
@@ -266,7 +266,7 @@ function tick(now: number): void {
     if (element && at !== null && !element.ended && !videoProblem.value) start(element, at);
   }
   last = now;
-  if (end.value && cursor.value >= end.value - 0.05) {
+  if ((props.playRange && cursor.value >= props.playRange[1]) || (end.value && cursor.value >= end.value - 0.05)) {
     pause();
     return;
   }
@@ -275,7 +275,9 @@ function tick(now: number): void {
 function play(): void {
   if (playing.value) return;
   zoomAt.value = null;
-  if (end.value && cursor.value >= end.value - 0.05) seek(0);
+  if (props.playRange && (cursor.value < props.playRange[0] || cursor.value >= props.playRange[1] - 0.05)) {
+    seek(props.playRange[0]);
+  } else if (end.value && cursor.value >= end.value - 0.05) seek(0);
   playing.value = true;
   last = 0;
   tickFrame = -1;

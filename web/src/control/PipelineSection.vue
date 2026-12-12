@@ -36,7 +36,7 @@ const STEPS: {action: PipelineAction; label: string; text: string}[] = [
   {action: 'train_cutter', label: 'Cutter', text: 'A new SignNet. About 80 minutes.'},
   {action: 'train_classifier', label: 'Classifier', text: 'Learns the signs and the cutter’s mistakes. A few hours.'},
   {action: 'train_decider', label: 'Applicability', text: 'Three versions, compared, for the road Sign review proposes (ours or another); never on the car or in the brain. About 15 minutes.'},
-  {action: 'train_brain', label: 'Brain', text: 'One seed, or three, from your speed on every drive with sunnypilot off and its logs read, with every sign read by the networks trained before it or chosen below. About 40 s of preparation for each drive they have not read yet.'},
+  {action: 'train_brain', label: 'Brain', text: 'One seed, or three, from your speed on dashcam drives and during interventions, with every sign read by the networks trained before it or chosen below. About 40 s of preparation for each drive they have not read yet.'},
 ];
 const LABEL = Object.fromEntries(STEPS.map((step) => [step.action, step.label])) as Record<PipelineAction, string>;
 

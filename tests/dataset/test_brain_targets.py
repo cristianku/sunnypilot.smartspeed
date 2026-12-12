@@ -858,7 +858,7 @@ def test_every_dashcam_drive_is_learnt_each_whole_with_nothing_to_mark(tmp_path)
     assert said == [f'{on}: {targets.SUNNYPILOT_ON}, left out']
 
 
-def test_assisted_drive_learns_only_confirmed_intervals_and_only_on_one_frozen_partition(tmp_path):
+def test_assisted_drive_learns_automatic_or_corrected_intervals_in_one_frozen_partition(tmp_path):
     from nnslr_tools import drive_review, interventions, speed_review
     targets = _targets()
     write_drive(tmp_path, ROUTE, [(0, i) for i in range(50)])
@@ -879,22 +879,38 @@ def test_assisted_drive_learns_only_confirmed_intervals_and_only_on_one_frozen_p
     def read():
         return targets.dataset(tmp_path, lambda route: merged, inputs=False, log=lambda msg: None)
 
-    events = interventions.candidates(merged)
-    interventions.replace_candidates(store, ROUTE, events)
-    assert not read()
-    for revision, (kind, a, b, kph) in enumerate([('driver', 20, 24, None), ('block', 38, 42, 30)]):
-        interventions.decide(store, Logs(), ROUTE, {'event': events[revision][0], 'decision': kind, 'base_revision': revision,
-                             'event_revision': 0, 'start_ns': a*NS, 'end_ns': b*NS, 'kph': kph}, 'driver')
     def answers(drive):
         return [(int(t//NS), int(targets.class_kph(c))) for t, c, w in
                 zip(drive['ns'], drive['speed'], drive['speed_weight']) if w]
+
+    road_type_lines(tmp_path, ROUTE, ['town'] * 50, [(20, 21, 'rural')])
+    merged['series']['v_ego_cluster'] = [[0, 44], [30*NS, 45]]
+    events = interventions.candidates(merged)
+    interventions.index_drive(tmp_path, ROUTE, info, merged)
+    automatic, = read()
+    assert answers(automatic) == [(i, 44) for i in range(20, 30)] + [(i, 45) for i in [30, 31, 32, *range(40, 50)]]
+    assert automatic['ns'].tolist() == [i * NS for i in range(5, 50)]  # overlapping context counted only once
+    assert automatic['typed_by_person'][15] and automatic['type_weight'].sum() == 23
+    assert targets.training_counts(tmp_path)['intervention_seconds'] == 23
+    merged['series']['long_active'][1][0] += 7_000_000
+    interventions.index_drive(tmp_path, ROUTE, info, merged)
+    live_rate, = targets.dataset(tmp_path, lambda route: merged, inputs=False, rate=4, need_pictures=False)
+    selected_ns = live_rate['ns'][live_rate['speed_weight'] > 0]
+    assert selected_ns[0] == 20*NS + NS//4 and len(selected_ns) == 23*4 - 1
+    assert answers(live_rate)[0] == (20, 44)
+    merged['series']['long_active'][1][0] = 20*NS
+    merged['series']['v_ego_cluster'] = []
+    for revision, (kind, a, b, kph) in enumerate([('driver', 20, 24, None), ('block', 38, 42, 30)]):
+        interventions.decide(store, Logs(), ROUTE, {'event': events[revision][0], 'decision': kind, 'base_revision': revision,
+                             'event_revision': 0, 'start_ns': a*NS, 'end_ns': b*NS, 'kph': kph}, 'driver')
     drive, = read()
     assert drive['ns'][0] == 5*NS  # pre-roll, with no target
     assert answers(drive) == [(i, 41) for i in range(20,24)] + [(i, 30) for i in range(38,42)]
     assert all((drive['speed_weight'] == 0) <= (drive['type_weight'] == 0))
     live_rate, = targets.dataset(tmp_path, lambda route: merged, inputs=False, rate=4, need_pictures=False)
     assert live_rate['speed_weight'].sum() == 32  # two 4 s intervals, 4 steps/s
-    assert live_rate['frames'][0]['decoded'] == 100 and live_rate['cuts']  # correct picture rows across the gap
+    assert live_rate['frames'][0]['decoded'] == 100 and not live_rate['cuts']  # post-roll overlaps the next pre-roll
+    assert live_rate['ns'][-1] == 50*NS - NS//4 and not live_rate['speed_weight'][-1]
     # A rescan that no longer proves human ownership must not silently teach the dashboard speed.
     merged['series']['long_active'][1][1] = None
     assert answers(read()[0]) == [(i, 30) for i in range(38,42)]
@@ -906,6 +922,14 @@ def test_assisted_drive_learns_only_confirmed_intervals_and_only_on_one_frozen_p
         db.execute("UPDATE scans SET summary=json_set(summary,'$.civil_ms',?) WHERE route=?",
                    (interventions.RECORD_FROM_MS - 1, ROUTE))
     assert not targets.training_routes(tmp_path)
+
+
+def test_overlapping_intervention_windows_cannot_serve_as_a_bridge_between_partitions():
+    frames = [{'ns': i*NS} for i in range(55)]
+    parts = ['train'] * 23 + ['buffer'] * 8 + ['test'] * 24
+    clips = [dict(block(i, i + 2, None), event=str(i), at_ns=i*NS) for i in (15, 38)]
+    kept, _, _, accepted, cuts = _targets()._clip_frames(frames, parts, [None]*55, clips, pytest.fail)
+    assert accepted == clips and kept == frames[:53] and cuts == {23}
 
 
 def test_a_frozen_drive_whose_frames_changed_is_named():

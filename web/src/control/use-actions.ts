@@ -69,7 +69,7 @@ function question(name: ActionName, state: ActionState, start: TrainingStart | n
       + (options?.balance === 'on' ? ' Balances the speed loss by situation.' : '')
       + (options?.stand === 'on' ? ' Learns to stand: 0 km/h where the car stood (Publish refuses it until the car reads that 0).' : '');
     return {title: 'Train the brain?', action: 'Start training',
-      text: 'First it reads the signs of every drive with sunnypilot off and its logs read as the car does today, then it trains '
+      text: 'First it reads the signs on the selected dashcam drives and drives with interventions as the car does today, then it trains '
         + (options?.seeds === 'one' ? 'seed 0 on the GPU' : 'three seeds on the GPU')
         + (options?.epochs ? ' (' + options.epochs + (options.epochs === '1' ? ' epoch' : ' epochs') + ' per seed)' : '')
         + (options?.seeds === 'one' ? '. One new version in Models; ' : '. Three new versions in Models; ')

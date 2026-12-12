@@ -346,8 +346,8 @@ const numbers = computed(() => {
     <p v-if="section === 'cutter'" class="role-what">SignNet, the same network the comma runs: it finds every box that could be a sign at the top of the frame. It must miss nothing: the classifier drops its false boxes.</p>
     <p v-else-if="section === 'classifier'" class="role-what">Says what each box of the cutter is: a speed value, end of limit, another sign and its kind, or not a sign.</p>
     <p v-else-if="section === 'brain'" class="role-what">The comma’s vision limit: one network with memory that says the speed to hold, four
-      times a second, from the road camera and what the car reads, never the map. It learns how you drive: your own speed on every second of
-      the drives with sunnypilot off, your blocks of Speed review the only corrections.</p>
+      times a second, from the road camera and what the car reads, never the map. It learns your dashboard speed on whole
+      dashcam drives and whenever you take over the speed on assisted drives. Speed review lets you correct or exclude these intervals.</p>
     <p v-else class="role-what">Our networks one after the other, each with the choices of its own section: the next one starts
       when one ends well. The classifier after a new cutter learns that cutter’s mistakes.</p>
 
@@ -427,8 +427,8 @@ const numbers = computed(() => {
         <p v-if="brainLabels?.training" class="latest-none" id="train-brain-marked">It learns every dashcam drive, each whole:
           <strong>{{ plural(brainLabels.training.drives, 'drive') }}</strong>,
           <strong>{{ brainLabels.training.hours.toFixed(1) }}</strong> h.<template v-if="brainLabels.training.interventions">
-          Plus {{ plural(brainLabels.training.interventions, 'reviewed intervention') }} from assisted drives
-          ({{ Math.round(brainLabels.training.intervention_seconds ?? 0) }} s selected).</template></p>
+          Plus {{ plural(brainLabels.training.interventions, 'intervention') }} from assisted drives
+          ({{ Math.round(brainLabels.training.intervention_seconds ?? 0) }} s selected before the place split).</template></p>
         <p v-if="brainLabels?.problem" class="latest-none warn-text" id="train-brain-labels">{{ brainLabels.problem }}</p>
         <p v-else-if="brainLabels?.partitions" class="latest-none" id="train-brain-labels">Your speed on
           {{ plural(brainLabels.drives?.length ?? 0, 'drive') }}, with the blocks of Speed review as corrections:

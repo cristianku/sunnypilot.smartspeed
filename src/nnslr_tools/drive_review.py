@@ -426,6 +426,9 @@ class DriveReviewStore:
             'scanner_version': drive_episodes.SCANNER_VERSION, 'extract_version': EXTRACT_VERSION,
         }
         self._set_episodes(route, found['episodes'])
+        # Prepare and Read the logs both finish here, with the full joined drive in memory.
+        from nnslr_tools import interventions
+        interventions.index_drive(self.root, route, summary, merged)
         self._run([("UPDATE scans SET state = 'done', progress = 1, finished_at = ?, scanner_version = ?, "
                     "extract_version = ?, files = ?, summary = ? WHERE route = ?",
                     (utc_now(), drive_episodes.SCANNER_VERSION, EXTRACT_VERSION, _dumps(files), _dumps(summary),

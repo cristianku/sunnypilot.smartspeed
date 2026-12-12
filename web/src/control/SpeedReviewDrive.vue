@@ -58,7 +58,6 @@ import PlateControls from '../review/PlateControls.vue';
 import {report as editReport, rowOf, state as editState} from '../review/store';
 import {clockOf, type ScanState, secondOf as frameSecondOf, type SyncSegment} from './drive-review';
 import DriveReviewDrive from './DriveReviewDrive.vue';
-import InterventionReview from './InterventionReview.vue';
 import {goTo, tabIntervention} from './tabs';
 import {networksText, PROPOSER_LABELS} from './proposer-words';
 import Segmented from './Segmented.vue';
@@ -69,7 +68,10 @@ import {type Block, blockAt, canEndWorks, clampKph, draggedEdge, heldAt, JUNCTIO
   roadTypeAt, roadTypeLabel, type RoadTypeSource, type RoadTypeStretch, type SpeedDrive, speedAt, speedIndex, typeSource, type Works, worksAt, type WorksTap} from './speed-review';
 
 /** kinds: a guest's work on the drive ('speed', 'signs'), which says the sides it has; the administrator has both. */
-const props = defineProps<{route: string; readOnly: boolean; kinds?: string[] | null}>();
+const props = defineProps<{route: string; readOnly: boolean; kinds?: string[] | null;
+  intervention?: string; interventionAnswer?: number | null; queueRoute?: string | null;
+  playRange?: readonly [number, number] | null}>();
+const emit = defineEmits<{time: [seconds: number, t0Ns: number]; revision: [revision: number]}>();
 const RATES = [1, 2, 4] as const;
 const HEIGHT = 84;
 /** The speed is drawn from TOP to PLOT; under it the bar of the marks picked and the line of what was gone through. */
@@ -88,6 +90,7 @@ const t0 = ref(0);
 function follow(at: number, start: number): void {
   seconds.value = at;
   t0.value = start;
+  emit('time', at, start);
 }
 const now = computed(() => Math.round(t0.value + seconds.value * 1e9));
 const secondOf = (ns: number): number => (ns - t0.value) / 1e9;
@@ -100,7 +103,9 @@ function show(answer: SpeedDrive): void {
   // A cut answer (the page left while it came) reads as {message} in api(): never a drive without its blocks.
   if (!answer || !Array.isArray(answer.blocks) || !Array.isArray(answer.speed)) throw new Error('The server sent a drive this page cannot read.');
   drive.value = answer;
+  emit('revision', answer.revision);
 }
+defineExpose({seek: (at: number) => player.value?.seek(at), pause: () => player.value?.pause(), read});
 async function read(): Promise<void> {
   try {
     show(await api<SpeedDrive>(address()));
@@ -139,7 +144,8 @@ const driverKph = computed(() => speedAt(speed.value, now.value));
 const block = computed(() => blockAt(blocks.value, now.value));
 /** openpilot or the car's cruise held the speed here, and no block says one: no answer. */
 const machine = computed(() => !block.value && heldAt(held.value, now.value));
-const label = computed(() => block.value ? block.value.kph : machine.value ? null : driverKph.value);
+const label = computed(() => props.intervention ? props.interventionAnswer ?? null
+  : block.value ? block.value.kph : machine.value ? null : driverKph.value);
 
 const go = (item: Block): void => {
   // A millisecond in: the time shown is on this block, not at the end of the one before.
@@ -153,20 +159,19 @@ const linked = new URLSearchParams(location.search).has('segment') || asked.side
 const toStart = watch([t0, drive], () => {
   if (!t0.value || !drive.value) return;
   toStart();
-  if (!linked && checked.value !== null) player.value?.seek(secondOf(checked.value));
+  if (!props.intervention && !linked && checked.value !== null) player.value?.seek(secondOf(checked.value));
 });
 
 // -- the commands ----------------------------------------------------------------------------------------------------------
 const saving = ref(false);
-// A drive with sunnypilot on (#69): the brain does not learn from it, so its Speed side is off (the server refuses its
-// writes too, speed_review._writable_span); its Signs side stays.
-const speedOff = computed(() => drive.value?.dashcam === false);
+// In a clip the road and signs share the original drive; speed is edited on the event only.
+const speedOff = computed(() => drive.value?.dashcam === false && !props.intervention);
 const locked = computed(() => saving.value || props.readOnly || signsOnly || speedOff.value);
 async function send(path: string, body: object): Promise<boolean> {
   if (locked.value || !drive.value) return false;
   saving.value = true;
   try {
-    show(await post<SpeedDrive>(address() + path, {...body, base_revision: drive.value.revision}));
+    show(await post<SpeedDrive>(address() + path, {...body, base_revision: drive.value.revision, intervention: props.intervention}));
     return true;
   } catch (problem) {
     toast(messageOf(problem), true);
@@ -187,7 +192,7 @@ const within = (ns: number): number => {
   const span = drive.value?.span_ns;
   return span ? Math.min(span[1], Math.max(span[0], ns)) : ns;
 };
-const canStart = computed(() => !props.readOnly && !speedOff.value && !!drive.value?.span_ns);
+const canStart = computed(() => !props.intervention && !props.readOnly && !speedOff.value && !!drive.value?.span_ns);
 function startBlock(): void {
   if (!canStart.value) return;
   pending.value = within(now.value);
@@ -608,7 +613,7 @@ function readPanel(): Panel {
   }
 }
 // A link of the signs opens the Signs side; a guest given only the signs has nothing else.
-const basePanel = ref<Panel>(!showSigns ? 'speed' : signsOnly || asked.side ? 'signs' : readPanel());
+const basePanel = ref<Panel>(!showSigns || props.intervention ? 'speed' : signsOnly || asked.side ? 'signs' : readPanel());
 const panel = computed<Side>({
   get: () => tabIntervention.value === 'queue' ? 'interventions' : basePanel.value,
   set: side => {
@@ -628,6 +633,7 @@ watch(speedOff, (off) => {
   }
 }, {immediate: true});
 watch(basePanel, (value) => {
+  if (props.intervention) return;
   if (speedOffSide) {
     speedOffSide = false;
     return;
@@ -800,6 +806,7 @@ function onKey(event: KeyboardEvent): void {
   // The Signs side: the keys are Sign review's (use-keyboard.ts, while its editor is open), never the speed's, which
   // work only on the Speed side (B there is a block; on the Signs side it is a box).
   if (editing.value || signsOnly || speedOff.value || panel.value === 'signs') return;
+  if (props.intervention && !['Escape', 't', 'w', 'c', 'k'].includes(event.key) && !/^[0-9]$/.test(event.key)) return;
   if (event.key === 'b') tapBlock();
   else if (event.key === 'Escape' && pending.value !== null) cancelBlock();
   else if (event.key === 'Escape' && typeFrom.value !== null) typeFrom.value = null;
@@ -1033,11 +1040,12 @@ function worksIn(from: number, to: number) {
 </script>
 
 <template>
-  <DriveReviewDrive ref="player" class="sr-view" :class="{'sr-signs-on': showSigns && panel === 'signs'}" :route="route" :read-only="readOnly" tab="speedreview" :back-href="isGuest() ? null : asked.catalog"
-                    :back-label="isGuest() ? 'My reviews' : asked.catalog ? 'Sign catalog' : 'Speed and sign review'" simple-lanes
+  <DriveReviewDrive ref="player" class="sr-view" :class="{'sr-signs-on': showSigns && panel === 'signs'}" :route="route" :read-only="readOnly" tab="speedreview" :back-href="isGuest() || intervention ? null : asked.catalog"
+                    :back-label="intervention ? 'Interventions' : isGuest() ? 'My reviews' : asked.catalog ? 'Sign catalog' : 'Speed and sign review'" simple-lanes
+                    :back-item="intervention ? 'queue' : ''" :back-drive="queueRoute ?? null" :play-range="playRange ?? null"
                     :arrows="!(editing && onFrame)" :sharp-base="editing ? pictureBaseOf(route) + 'video/' : null"
-                    sharp :rates="RATES" start-zoom="ten" :car-kph="driverKph" local-speed-units :us-frame="usFrame"
-                    :pick-map="!readOnly && !speedOff && panel !== 'interventions'" @time="follow"
+                    sharp :rates="RATES" :start-zoom="intervention ? 'one' : 'ten'" :car-kph="driverKph" local-speed-units :us-frame="usFrame"
+                    :pick-map="!intervention && !readOnly && !speedOff && panel !== 'interventions'" @time="follow"
                     @pick-map="fromMap" @segments="(value) => { segments = value; }" @index="(value) => { videoIndex = value ?? null; }"
                     @frame="(value) => { presented = value; }" @scan="onScan">
     <template #badge><b v-if="drive?.dashcam" class="dashcam-badge">DASHCAM MODE</b>
@@ -1086,9 +1094,12 @@ function worksIn(from: number, to: number) {
       </span>
     </template>
     <template #lane="{x, w, width, from, to, fits}">
-      <div class="dr-lane sr-lane" title="The answer the brain learns: the line is your dashboard speed; a box is a block of yours, its kph instead of your speed, grey left out, its ends dragged to move them; light grey band: openpilot or the cruise held the speed, not learnt; bar: the marks picked, orange the roadworks, blue a kind of road; grey line: gone through for them">
-        <span class="dr-lane-name">Answer<small>km/h</small></span>
+      <div class="dr-lane sr-lane" :title="intervention ? 'Grey: context only. Orange: intervention. Green: selected speed. Dashed outline: unsaved edit.'
+        : 'The answer the brain learns: the line is your dashboard speed; a box is a block of yours, its kph instead of your speed, grey left out, its ends dragged to move them; light grey band: openpilot or the cruise held the speed, not learnt; bar: the marks picked, orange the roadworks, blue a kind of road; grey line: gone through for them'">
+        <span class="dr-lane-name">{{ intervention ? 'Speeds' : 'Answer' }}<small>km/h</small></span>
         <svg :width="width" :height="HEIGHT" :viewBox="`0 0 ${width} ${HEIGHT}`" aria-hidden="true">
+          <slot v-if="intervention" name="intervention-lane" v-bind="{x, w, width, from, to, plot: PLOT}"/>
+          <template v-else>
           <g v-for="kph in ticks" :key="kph">
             <line :x1="0" :x2="width" :y1="y(kph)" :y2="y(kph)" class="rg-grid"/>
             <text x="3" :y="y(kph) - 2" class="rg-tick">{{ kph }}</text>
@@ -1118,6 +1129,7 @@ function worksIn(from: number, to: number) {
                 <line :x1="x(part.at)" :x2="x(part.at)" y1="3" :y2="PLOT - 2" class="sr-end-line"/>
               </g>
             </template>
+          </template>
           </template>
           <rect v-for="mark in worksIn(from, to)" :key="mark.key" :x="x(mark.from)" :y="PLOT + 2" :width="w(mark.from, mark.to)" height="4"
                 :class="['sr-works', {'sr-works-open': mark.open, 'sr-road': !isWorks}]"/>
@@ -1179,9 +1191,9 @@ function worksIn(from: number, to: number) {
       </div>
     </template>
     <template #side>
-      <section class="sr-card" aria-labelledby="sr-card-title">
+      <section class="sr-card" :aria-labelledby="intervention && panel === 'speed' ? 'iv-event' : 'sr-card-title'">
         <Segmented v-if="showSigns && !signsOnly" v-model="panel" :options="PANELS" label="Drive review side" class="sr-panel"/>
-        <InterventionReview v-if="panel === 'interventions'" :drive-queue="route" :read-only="readOnly"/>
+        <slot v-if="panel === 'interventions'" name="queue"/>
         <template v-else-if="panel === 'signs' && editing">
           <h3 id="sr-card-title">The signs at {{ clockOf(seconds) }}</h3>
           <p v-if="alone" class="dr-hint" id="sr-editor-alone">{{ player?.videoGone ? 'The video of the drive cannot be shown'
@@ -1236,10 +1248,12 @@ function worksIn(from: number, to: number) {
         <template v-else-if="speedOff">
           <h3 id="sr-card-title">Speed review is off on this drive</h3>
           <p class="dr-hint" id="sr-not-learnt"><strong>sunnypilot was on in this drive.</strong>
-            Its dashboard speed is not a whole-drive training answer. <button v-if="!isGuest()" type="button" class="link-button" @click="panel = 'interventions'">Review manual interventions</button>
+            Only your interventions supply speed targets. <button v-if="!isGuest()" type="button" class="link-button" @click="panel = 'interventions'">See interventions</button>
             <template v-if="showSigns && !signsOnly"> or switch to Signs above</template>.</p>
         </template>
         <template v-else>
+          <slot v-if="intervention" name="intervention-side"/>
+          <template v-else>
           <h3 id="sr-card-title">The answer at {{ clockOf(seconds) }}</h3>
           <p class="dr-hint">ANSWER is your dashboard speed (vEgoCluster), or your block where there is one. Where openpilot or
             the cruise held the speed it is a dash: not your foot, not learnt.</p>
@@ -1315,6 +1329,7 @@ function worksIn(from: number, to: number) {
             </ul>
           </div>
 
+          </template>
           <div class="sr-road-card" role="group" aria-labelledby="sr-road-title">
             <p id="sr-road-title" class="sr-blocks-title">The road</p>
             <div v-if="roadTypes.length" class="sr-type-row">
@@ -1390,7 +1405,7 @@ function worksIn(from: number, to: number) {
              <p v-if="checked !== null" class="dr-hint">Checked up to {{ clockOf(secondOf(checked)) }}</p>
           </div>
           <details v-if="!readOnly" class="dr-more sr-keys"><summary>Keys</summary>
-            <p class="dr-hint">b block from / to here · m block of the map · x remove the block · l leave out · ↑ ↓ ±1 · − + ±5 ·
+            <p class="dr-hint"><template v-if="!intervention">b block from / to here · m block of the map · x remove the block · l leave out · ↑ ↓ ±1 · − + ±5 · </template>
                Esc cancel · k next condition · w start / end of the selected condition · c checked to here · t road type from here · 1–9 its type,
               0 can't tell · space play · ← → a frame · ⇧ ← → 1 s</p></details>
         </template>

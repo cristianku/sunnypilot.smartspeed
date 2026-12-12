@@ -53,7 +53,7 @@ function flip(key: Switch): void {
     </label>
     <label v-if="runs?.length" class="bc-pick" :title="choices.drivesNote"><span>Drives</span>
       <select v-model="choices.routesFrom" :id="id + '-drives'">
-        <option value="">Dashcam drives and reviewed interventions</option>
+        <option value="">Dashcam drives and automatic interventions</option>
         <option v-for="run in runs" :key="run.run" :value="run.run">Same drives as {{ run.run }} ({{ run.drives }})</option>
       </select></label>
     <!-- #161: the choices the page opens with, as the Settings below are kept for the next training. -->

@@ -11,10 +11,10 @@ frames (derived/frames), always, each whole (his rule of 9 Nov 2026 evening: the
 went again, since the signs the brain is given are the networks' anyway and get better as they learn). A dashcam drive
 (speed_review.dashcam_drive) is one where openpilot was passive in every carParams (sunnylink › Toggles › "Enable
 sunnypilot" off, or dashcamOnly) and never engaged: he drove alone, so his speed is his. Assisted drives contribute
-only confirmed manual intervention intervals; the pre-roll gives context and no machine speed is a target.
-Without such a review they stay out, as do purported dashcam drives whose logs show openpilot, MADS or controlsd
-on anyway (speed_review.engaged_series). A drive of another car downloaded from comma connect (connect_fetch) is taken the same
-way, when it is a dashcam drive: its driver's speed is the answer (Cristian, 12 Nov 2026). The sign classifier learns
+only automatically selected or manually corrected intervention intervals; context has no target.
+Without such an interval they stay out, as do purported dashcam drives whose logs show openpilot, MADS or controlsd
+on anyway (speed_review.engaged_series). The same rule applies to drives from comma connect (connect_fetch):
+the driver's speed is the answer on a dashcam drive or a handover on an assisted drive. The sign classifier learns
 from every drive. A drive is labelled by being driven: one
 without a block or a mark is a drive like the others.
 
@@ -40,7 +40,7 @@ each with its reason:
 - boundary: EDGE_SECONDS around the edge of a block where the answer jumps, since a tap is only so exact (a block with the
   dashboard's own speed at its edge is no jump, and the dashboard's speed changing from step to step is never one);
 - no_frame: no picture, or a frame the encode index lacks;
-- outside_review: context around a manual intervention, outside the interval the reviewer selected.
+- outside_review: context around an intervention, outside the selected interval.
 
 The roadworks (works_answers), a target of 1 or 0 and a weight of 1 or 0, apart from the speed:
 
@@ -407,7 +407,7 @@ def _dashcam_spans(root: Path, left_out: dict | None = None, *, assisted: set[st
         return {}
     connection = _connect_read_only(path)
     try:
-        rows = connection.execute('SELECT route, summary FROM scans').fetchall()
+        rows = connection.execute("SELECT route, summary FROM scans WHERE state='done'").fetchall()
     finally:
         connection.close()
     found = {}
@@ -431,7 +431,7 @@ def _dashcam_spans(root: Path, left_out: dict | None = None, *, assisted: set[st
 
 
 def _training_sources(root: Path, left_out: dict):
-    """Whole dashcam drives, and separately only confirmed intervals of assisted drives with frames."""
+    """Whole dashcam drives and only selected intervals of assisted drives with frames."""
     assisted = set()
     dashcam = _dashcam_spans(root, left_out, assisted=assisted)
     reviews = {}
@@ -453,8 +453,7 @@ def training_routes(root: Path, left_out: dict | None = None) -> list[str]:
 
 
 def training_counts(root: Path) -> dict:
-    """What the brain learns from today, from the scans alone (no dataset): {drives, hours: their length from the start
-    of their logs to the end, sunnypilot_on: the scanned drives with sunnypilot on}."""
+    """Whole drives and selected intervention time before applying frame availability and the frozen split."""
     left_out: dict[str, str] = {}
     spans, reviews = _training_sources(root, left_out)
     clips = [clip for items in reviews.values() for clip in items]
@@ -468,7 +467,7 @@ def training_counts_text(counts: dict) -> str:
     """training_counts for a log: the dashcam drives and their hours, the drives with sunnypilot on left out."""
     return (f"Dashcam drives: {counts['drives']}, {counts['hours']:.1f} h; {counts['sunnypilot_on']} "
              f"drive{'' if counts['sunnypilot_on'] == 1 else 's'} with sunnypilot on, left out whole."
-             + (f" Reviewed interventions: {counts['interventions']} ({counts['intervention_seconds']:.0f} s)."
+             + (f" Selected interventions: {counts['interventions']} ({counts['intervention_seconds']:.0f} s)."
                 if counts.get('interventions') else ''))
 
 
@@ -1079,7 +1078,7 @@ def memory_cuts(ns: np.ndarray) -> set[int]:
 
 
 def intervention_answers(ns, merged, clips):
-    """Only the interval a person actually selected answers. Recheck ownership against the current logs."""
+    """Only the selected interval answers. Recheck ownership against the current logs."""
     values = np.full(len(ns), -1, dtype=np.int64)
     out = np.full(len(ns), OUTSIDE_REVIEW, dtype=np.int64)
     speeds = np.array([-1 if v is None else v for v in driver_speed(merged, ns)], dtype=np.int64)
@@ -1098,25 +1097,30 @@ def intervention_answers(ns, merged, clips):
 
 
 def _clip_frames(frames, partitions, cells, clips, log):
-    """Keep the pre-roll as GRU context; never split a reviewed event between train and held-out places."""
+    """Keep context around the intervention; never split an event between train and held-out places."""
     times = np.array([-1 if f['ns'] is None else f['ns'] for f in frames], dtype=np.int64)
     places = np.asarray(partitions)
     keep = np.zeros(len(times), dtype=bool)
     accepted = []
     for clip in clips:
-        start = min(clip['start_ns'], clip['at_ns'] - interventions.PRE_ROLL_NS)
-        end = max(clip['end_ns'], clip['at_ns'] + 1)
+        start, end = interventions.window(clip['at_ns'], clip['start_ns'], clip['end_ns'])
         context = (times >= max(0, start)) & (times < end)
         if len(set(places[context]) - {'buffer'}) > 1:
             log(f"{clip['event']}: intervention crosses frozen partitions, left out")
             continue
         if not ((times >= clip['start_ns']) & (times < clip['end_ns'])).any():
-            log(f"{clip['event']}: no frame in the reviewed interval, left out")
+            log(f"{clip['event']}: no frame in the selected interval, left out")
             continue
         accepted.append(clip)
         keep |= context
     indices = np.flatnonzero(keep)
     cuts = set((np.flatnonzero(np.diff(indices) != 1) + 1).tolist())
+    # Two valid windows can touch, or share only buffer frames. Do not carry
+    # state from one partition into the next through that shared context.
+    named = np.flatnonzero(places[indices] != 'buffer')
+    for left, right in zip(named, named[1:]):
+        if places[indices[left]] != places[indices[right]]:
+            cuts.add(int(left + 1))
     return ([frames[i] for i in indices], [partitions[i] for i in indices], [cells[i] for i in indices], accepted, cuts)
 
 
@@ -1154,7 +1158,7 @@ def drive_targets(root: Path, route: str, labels: dict, merged: dict, split: dic
     if clips is not None:
         frames, partitions, cells, clips, cuts = _clip_frames(frames, partitions, cells, clips, log)
         if not frames:
-            raise FramesChanged(f'{route}: no reviewed intervention has frames in one frozen partition')
+            raise FramesChanged(f'{route}: no selected intervention has frames in one frozen partition')
     ns = np.array([-1 if frame['ns'] is None else frame['ns'] for frame in frames], dtype=np.int64)
     usable = np.array([frame['ns'] is not None and (frame['present'] or not need_pictures) for frame in frames], dtype=bool)
     blocks = labels['blocks'] if clips is None else [c for c in clips if c['decision'] == 'block']
@@ -1172,10 +1176,11 @@ def drive_targets(root: Path, route: str, labels: dict, merged: dict, split: dic
         for number, clip in enumerate(clips, 1):
             clip_id[(ns >= clip['start_ns']) & (ns < clip['end_ns'])] = number
         future_clip['future_speed_clip'] = clip_id
-        # Pre-roll feeds the recurrent state but no head learns a target from it.
-        usable &= speed_out != OUTSIDE_REVIEW
     pictured = (speed_out == 0) & np.array([frame['ns'] is not None and frame['present'] for frame in frames], dtype=bool)
     speed_out[~usable & (speed_out != OUTSIDE_REVIEW)] = NO_FRAME
+    if clips is not None:
+        # Context and any missing/changed handover feed memory but no training head.
+        usable &= (speed_out == 0) | (speed_out == STOPPED)
     speed[~usable] = -1
     blocked = np.zeros(len(ns), dtype=bool)
     for block in blocks:
@@ -1256,7 +1261,7 @@ def dataset(root: Path, merged_of, routes: list[str] | None = None, log=_say, *,
     """Every drive of training_routes (or only routes), as drive_targets at rate with its labels (inputs and types as
     there), each with reader_current: read by the car's reader of today (networks: by the networks chosen for the
     brain, sign_networks.load's, their release; None: the car's release of the sunnypilot clone). merged_of(route): the drive's joined logs, None
-    before a scan. Assisted drives without reviewed clips, unexpectedly engaged dashcam drives, and frozen drives
+    before a scan. Assisted drives without selected clips, unexpectedly engaged dashcam drives, and frozen drives
     whose frames changed are left out with a line in log. Sites stay whole only across the drives asked for. Every drive
     has the kinds of road of today (road_kinds), in the same columns. other_road_boxes: sign_boxes with every sign read,
     those of another road too (drive_targets): for a brain that learns whose road a sign is of, and for one that learnt

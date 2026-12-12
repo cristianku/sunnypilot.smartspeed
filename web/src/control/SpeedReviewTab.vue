@@ -248,7 +248,9 @@ onBeforeUnmount(() => window.clearTimeout(timer));
   </template>
   <InterventionReview v-if="tabIntervention && !(tabDrive && tabIntervention === 'queue')" :status="status" :read-only="readOnly" :drives="drives ?? []"
                       @run="(name, state) => emit('run', name, state)" @stop="emit('stop', $event)" @details="emit('details', $event)"/>
-  <SpeedReviewDrive v-else-if="tabDrive" :key="tabDrive" :route="tabDrive" :read-only="readOnly"/>
+  <SpeedReviewDrive v-else-if="tabDrive" :key="tabDrive" :route="tabDrive" :read-only="readOnly">
+    <template #queue><InterventionReview :drive-queue="tabDrive" :read-only="readOnly"/></template>
+  </SpeedReviewDrive>
   <template v-else>
     <ReadLogsCard v-if="!isGuest()" :drives="drives" :error="error" :read-only="readOnly" @changed="reload"/>
     <section class="card sr-drives" aria-labelledby="sr-drives-title">

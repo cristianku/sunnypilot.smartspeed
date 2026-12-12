@@ -88,5 +88,5 @@ export const BRAIN_OUT: BrainFact[] = [
   {name: 'boundary', what: '2 s around the jump at the edge of a block'},
   {name: 'no_frame', what: 'no picture'},
   {name: 'no_road_type', what: 'no road type, with Road type (map) on'},
-  {name: 'outside_review', what: 'on a drive with interventions (#118): outside the stretches you reviewed, only the memory reads it'},
+  {name: 'outside_review', what: 'context around an intervention: the memory sees it, but there is no target'},
 ];
