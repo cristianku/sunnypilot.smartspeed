@@ -7,7 +7,7 @@
 // its drives (every dashcam drive or those of an
 // earlier brain run, runs: BrainLabels.same_drives; no choice while there is none); at its end Save as default and All
 // to default (#161), shown only when they would change something.
-import {BALANCE_OPTIONS, ENCODER_OPTIONS, KEEP_OPTIONS, NUMBER_PATH_OPTIONS, POOL_OPTIONS, SEEDS_OPTIONS, STAND_OPTIONS,
+import {BALANCE_OPTIONS, ENCODER_OPTIONS, KEEP_OPTIONS, NUMBER_PATH_OPTIONS, POOL_OPTIONS, SEEDS_OPTIONS, SPEED_TOLERANCE_PCT, STAND_OPTIONS,
   type BrainChoice} from './brain-choices';
 import type {BrainRouteRun} from '../common/panel-types';
 import Segmented from './Segmented.vue';
@@ -20,7 +20,7 @@ const SWITCHES: {key: Switch; label: string; title: string}[] = [
   {key: 'types', label: 'Road type (map)', title: 'The brain also learns the road type of the map (motorway, rural, town…), corrected in Speed review; only the seconds that have one count'},
   {key: 'applicability', label: 'Applicability', title: 'The brain also learns whose road a speed sign is of, ours or another, from the boxes you reviewed in Sign review: a head only the training has for now, measured only against your reviews. Off: no such head'},
   {key: 'futureSpeed', label: 'Predict speed changes (2 s / 4 s)', title: 'In training, learn how much your speed changes in 2 and 4 seconds. The car still receives only the set speed for now.'},
-  {key: 'speedTolerance', label: 'Speed tolerance (10%)', title: 'Treat nearby moving speeds as equally plausible. Only the percentage error outside the band counts. Standstill still means 0.'},
+  {key: 'speedTolerance', label: `Speed tolerance (${SPEED_TOLERANCE_PCT}%)`, title: 'Only the symmetric percentage error outside the band counts for moving speeds. Standstill still means 0.'},
   // An input, not a head: off unless turned on (#85). The one brain that reads the map.
   {key: 'map', label: 'Map’s limit', title: 'The limit the comma’s map had goes into the brain as one more input (80 % of your drives’ time has one). Off: the brain never reads the map, as until now. On the car such a brain reads the map’s limit too'},
 ];

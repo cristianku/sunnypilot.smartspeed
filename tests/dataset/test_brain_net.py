@@ -161,11 +161,14 @@ def test_percentage_tolerance_penalizes_only_excess_on_all_moving_speeds():
         return float(brain_loss(logits, None, torch.tensor([[target]], device=device), torch.ones_like(zeros),
                                 zeros, zeros, kph=stand_table(), speed_tolerance=enabled))
 
-    assert loss(45, 49) == pytest.approx(0, abs=1e-8)
-    assert loss(45, 60) == pytest.approx(15 / 52.5 - 0.1)
+    assert loss(99, 101) == pytest.approx(0, abs=1e-8)  # exactly 2%
+    assert loss(100, 102) == pytest.approx(0, abs=1e-8)
+    assert loss(100, 98) == pytest.approx(2 / 99 - 0.02, abs=1e-9)
+    assert loss(45, 49) == pytest.approx(4 / 47 - 0.02)
+    assert loss(45, 60) == pytest.approx(15 / 52.5 - 0.02)
     assert loss(60, 45) == pytest.approx(loss(45, 60))
-    assert loss(5, 6) == pytest.approx(1 / 5.5 - 0.1)
-    assert loss(5, 0) == pytest.approx(2 - 0.1)
+    assert loss(5, 6) == pytest.approx(1 / 5.5 - 0.02)
+    assert loss(5, 0) == pytest.approx(2 - 0.02)
     assert loss(0, 5) == loss(0, 5, enabled=False) > 0
 
 

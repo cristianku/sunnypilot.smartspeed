@@ -300,7 +300,7 @@ echo "balance:      $([[ "$BALANCE" == "1" ]] && echo "by situation" || echo off
 echo "encoder:      $([[ "$ENCODER" == "last" ]] && echo "last stage learns (a tenth of the learning rate)" || echo frozen)"
 echo "stand still:  $([[ "$STAND" == "1" ]] && echo "on (0 km/h where the car stood, classes 0..200)" || echo off)"
 echo "future speed: $([[ "$FUTURE_SPEED" == "1" ]] && echo "on (2 and 4 seconds, training only)" || echo off)"
-echo "speed tolerance: $([[ "$SPEED_TOLERANCE" == "1" ]] && echo "10% of moving speed (symmetric)" || echo off)"
+echo "speed tolerance: $([[ "$SPEED_TOLERANCE" == "1" ]] && echo "2% of moving speed (symmetric)" || echo off)"
 if [[ -n "$ROUTES_FROM" ]]; then
   echo "drives:       the same as $ROUTES_FROM"
 else

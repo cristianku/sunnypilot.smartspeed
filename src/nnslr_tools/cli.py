@@ -1823,7 +1823,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_brain_net.add_argument("--future-speed", action="store_true",
                              help="learn the driver's speed changes 2 and 4 seconds ahead, in training only")
     p_brain_net.add_argument("--speed-tolerance", action="store_true",
-                             help="penalize only the symmetric percentage error beyond 10%% for moving speed answers")
+                             help="penalize only the symmetric percentage error beyond 2%% for moving speed answers")
     p_brain_net.add_argument("--encoder", choices=("frozen", "last"), default="frozen",
                              help="what of the picture encoder learns (#165): frozen, none of it, as every brain before "
                                   "5 Dec 2026; last, its last stage at a tenth of the learning rate")

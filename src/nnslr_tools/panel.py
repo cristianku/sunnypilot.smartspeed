@@ -390,7 +390,9 @@ def _settings_of(log: Path, action: str) -> list[str]:
     if '--future-speed' in flags:
         chips.append('speed changes in 2 s / 4 s')
     if '--speed-tolerance' in flags:
-        chips.append('10% speed tolerance')
+        # The same flag was used for earlier runs with a wider band.
+        band = re.match(r'\d+(?:\.\d+)?%', fields.get('speed tolerance', ''))
+        chips.append(f'{band.group()} speed tolerance' if band else 'speed tolerance')
     # The number path when not the usual one of today (a run of before 16 Nov 2026 had this one and does not say).
     if flags.get('--number-path') == 'class':
         chips.append('number on its class')

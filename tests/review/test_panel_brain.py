@@ -170,12 +170,16 @@ def test_an_epoch_says_the_road_type_named_right_in_all_and_on_each_type():
     assert points[2]['val_error_kph'] == 9.1 and 'val_type' not in points[0]
 
 
-def test_only_epochs_scored_with_the_band_are_labelled_as_such():
+@pytest.mark.parametrize('band', [2, 10])
+def test_only_epochs_scored_with_the_band_are_labelled_as_such(tmp_path, band):
+    header = tmp_path / 'brain.log'
+    header.write_text(f'== Brain ==\nspeed tolerance: {band}% of moving speed (symmetric)\nsettings: --speed-tolerance\n')
+    assert _settings_of(header, 'train_brain') == [f'{band}% speed tolerance']
     log = LOG + ('brain_s0 epoch 3/40 train_loss 0.05 val_error_kph 7.86 val_accuracy 0.6250 '
-                 'val_tolerance_pct 10 val_relative_error_pct 13.25 on 8 frames 4s\n')
+                 f'val_tolerance_pct {band} val_relative_error_pct 13.25 on 8 frames 4s\n')
     points = progress('train_brain', 'running', log)['curves']['brain_s0']['points']
     assert 'val_tolerance_pct' not in points[0]
-    assert points[-1]['val_tolerance_pct'] == 10 and points[-1]['val_accuracy'] == .625
+    assert points[-1]['val_tolerance_pct'] == band and points[-1]['val_accuracy'] == .625
     assert points[-1]['val_relative_error_pct'] == 13.25
 
 

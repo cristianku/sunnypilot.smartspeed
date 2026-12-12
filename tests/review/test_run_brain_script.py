@@ -325,6 +325,7 @@ def test_the_encoder_choice_reaches_every_seed_and_a_wrong_word_stops(tmp_path):
     assert trainings and all('--encoder last' in line for line in trainings)
     assert all('--future-speed' in line for line in trainings)
     assert all('--speed-tolerance' in line for line in trainings)
+    assert 'speed tolerance: 2% of moving speed (symmetric)' in log
     assert 'encoder:      last stage learns' in log
     process = run_script(tmp_path, name='usual')
     assert process.returncode == 0, process.stderr + process.stdout

@@ -21,6 +21,7 @@ import type {ActionOptions, TrainSettingsPayload} from '../common/panel-types';
 import {toast} from '../composables/toast';
 
 export type OnOff = 'on' | 'off';
+export const SPEED_TOLERANCE_PCT = 2;
 export type BrainPool = 'mean' | 'grid';
 export const POOL_OPTIONS: {key: BrainPool; label: string}[] = [{key: 'mean', label: 'Mean'}, {key: 'grid', label: 'Grid'}];
 /** How the number in force reaches the speed (brain_net.NUMBER_PATHS, #104): a bell around it, or its class alone. */
@@ -147,7 +148,7 @@ export function useBrainChoices() {
     + (balance.value === 'on' ? ', balanced by situation' : '')
     + (encoder.value === 'last' ? ', tuning the encoder’s last stage' : '')
     + (futureSpeed.value === 'on' ? ', predicting speed changes in 2 and 4 seconds' : '')
-    + (speedTolerance.value === 'on' ? ', with a 10% speed tolerance' : '')
+    + (speedTolerance.value === 'on' ? `, with a ${SPEED_TOLERANCE_PCT}% speed tolerance` : '')
     + (stand.value === 'on' ? ', learning to stand (0 km/h where the car stood)' : '')
     + (epochs.value && !invalid.value ? ', ' + Number(epochs.value) + (Number(epochs.value) === 1 ? ' epoch' : ' epochs') + ' per seed' : ''));
   /** What Mean and Grid are, on the picture's choice. */

@@ -44,6 +44,15 @@ class SituationTest(unittest.TestCase):
             self.assertEqual(score['mean_error_kph'], original['speed']['mean_error_kph'])
         self.assertIsNone(brain_train.measure([], [], 'test', tolerance_pct=10)['speed']['right'])
 
+    def test_two_percent_is_not_two_kph(self):
+        sample = drive(['test'] * 4, [99, 101, 100, 45])
+        predicted = np.array([101, 99, 98, 46])
+        result = brain_train.measure([sample], [{'kph': predicted, 'works': None}], 'test', tolerance_pct=2)
+        replay = brain_replay.situation_metrics([sample], [predicted], 'test', {}, tolerance_pct=2)
+        for score in (result['speed'], replay['all']):
+            self.assertEqual(score['right'], .5)  # only 99 ↔ 101 is inside the band
+            self.assertEqual(score['right_2kph'], 1)
+
     def test_relative_error_weights_places_equally_and_reports_low_speeds_separately(self):
         sample = drive(['test'] * 7, [50, 40, 120, 110, 10, 5, 8])
         sample['cells'] = [(0, 0)] * 2 + [(1, 0)] * 3 + [(2, 0)] * 2
@@ -193,12 +202,14 @@ class SituationTest(unittest.TestCase):
         result, _, _, _ = self.run_stubbed_epochs('best', speed_tolerance=True, log=log.append)
         self.assertEqual(result['kept']['epoch'], 0)
         self.assertEqual(result['history'][0]['validation'], result['validation']['speed'])
-        self.assertIn('val_accuracy 1.0000 val_tolerance_pct 10 ', next(line for line in log if 'epoch 1/3' in line))
+        self.assertEqual(result['speed_loss'], {'tolerance_pct': 2})
+        self.assertEqual(result['right_tolerance_pct'], 2)
+        self.assertIn('val_accuracy 0.7500 val_tolerance_pct 2 ', next(line for line in log if 'epoch 1/3' in line))
         for score in (brain_digest(result)['validation'], result['situation']['validation']['all'],
                       result['validation_cold']['speed']):
-            self.assertEqual(score['right'], 1)
+            self.assertEqual(score['right'], .75)
             self.assertEqual(score['right_2kph'], .75)
-            self.assertEqual(score['tolerance_pct'], 10)
+            self.assertEqual(score['tolerance_pct'], 2)
 
     def run_stubbed_epochs(self, keep, validation=True, *, speed_tolerance=False, log=lambda _: None):
         import torch

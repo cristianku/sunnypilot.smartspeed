@@ -167,7 +167,7 @@ def applicability_columns(groups) -> int:
 SPEED_SIGMA_KPH = 2.0  # the width of the bell around his speed (speed_targets)
 RELATIVE_SPEED_MIN_KPH = 10
 RELATIVE_SPEED_LOSS_WEIGHT = 1.0
-SPEED_TOLERANCE = 0.10
+SPEED_TOLERANCE = 0.02
 # How the number in force reaches the answer (the module's text): added to its class alone, or as a bell around it.
 # The first is the path of a checkpoint that does not say: every brain trained before 16 Nov 2026 (#104).
 NUMBER_PATHS = ('class', 'bell')
