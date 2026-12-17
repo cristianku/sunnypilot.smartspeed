@@ -11,7 +11,7 @@ clone, NNSLR_SUNNYPILOT_CLONE, else /root/sunnypilot: openpilot/sunnypilot/speed
 speedvisiond receives, in the same order:
 
 - the frames of every minute's fcamera.hevc, decoded by the GPU (NVDEC) to NV12, the camera's pixel format; a drive at
-  full definition reduced to the low frame the car's networks read (media.REDUCE_FILTER);
+  full definition supplies both the low network frame and the original pixels for sign classification;
 - each frame at the time speedvisiond got it: the logMonoTime of its narrowRoadCameraState (the frame of the video
   through narrowRoadEncodeIdx), about 42 ms after its exposure started;
 - before each frame, the car's own messages logged up to that time: every carState, selfdriveState and deviceMotion,
@@ -256,7 +256,10 @@ def reads_map(contract: dict | None) -> bool:
 def code_hashes(package: Path | None = None) -> dict[str, str]:
     """The car's code a replay runs, by file: its SHA-256, '' for a file the clone does not have."""
     package = package or package_path()
-    return {name: _sha256(package / name) if (package / name).is_file() else '' for name in CODE_FILES}
+    hashes = {name: _sha256(package / name) if (package / name).is_file() else '' for name in CODE_FILES}
+    # Old results remain readable, but a low-only replay is no longer current.
+    hashes['replay_inputs'] = 'hd-crops-build-schema-v1'
+    return hashes
 
 
 def release_networks(directory: Path) -> list[dict] | None:
@@ -908,12 +911,21 @@ class StepNetwork(_Session):
 def _read_log(task: tuple[str, str]) -> dict:
     """What a replay takes from one log file: the rows of each message, its logMonoTime (ns) first, and the file's
     SHA-256."""
-    from nnslr_tools.drive_extract import _messages
+    from nnslr_tools import drive_logs
+    from nnslr_tools.drive_extract import _messages, _read, build_commit
 
     path, schema = task
+    folder = Path(schema)
+    data = _read(Path(path))
+    if not os.environ.get(drive_logs.SCHEMA_ENV):
+        commit = build_commit(data, folder, folder)
+        if commit:
+            # As in drive_extract, missing builds can supply standard messages only.
+            # Replay never consumes the recorded vision output.
+            folder = drive_logs.build_schema(commit) or folder
     found: dict = {name: [] for name in ('car', 'enabled', 'motion', 'radar', 'gps', 'map', 'encode', 'camera')}
     found['sha256'] = _sha256(Path(path))
-    for event in _messages(Path(path), Path(schema), Path(schema)):
+    for event in _messages(Path(path), folder, folder, data):
         try:
             which = event.which()
         except Exception:  # a member this schema does not know
@@ -980,14 +992,12 @@ def read_logs(root: Path, route: str, *, workers: int | None = None) -> dict:
     return {**merged, 'frames': frames, 'files': read}
 
 
-def _decode(video: Path, width: int, height: int, *, reduce: bool, device: str):
+def _decode(video: Path, width: int, height: int, *, device: str):
     """Every frame of a minute's video, in order, as NV12 bytes of width x height (the same buffer each time: use it
-    before the next one), decoded by the GPU; reduce: a video at full definition, to the low frame."""
-    from nnslr_tools.media import REDUCE_FILTER
-
+    before the next one), decoded by the GPU at the recorded resolution."""
     size = width * height * 3 // 2
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', *(['-hwaccel', 'cuda'] if device != 'cpu' else []),
-               '-threads', '1', '-i', str(video), *(['-vf', REDUCE_FILTER] if reduce else []), '-vsync', '0',
+               '-threads', '1', '-i', str(video), '-vsync', '0',
                '-pix_fmt', 'nv12', '-f', 'rawvideo', '-']
     buffer = bytearray(size)
     window = memoryview(buffer)
@@ -1015,6 +1025,20 @@ def _decode(video: Path, width: int, height: int, *, reduce: bool, device: str):
             said = errors.read().decode('utf-8', 'replace')
         if device != 'cpu' and 'hwaccel' in said.lower():
             raise SimulationError(503, 'no_gpu', f'The GPU did not decode {video}: {said.strip()[-200:]}')
+
+
+def _half_nv12(y, uv):
+    """Average each 2x2 block per channel. U and V are interleaved, never average them together."""
+    import numpy as np
+
+    def half(plane):
+        total = np.add(plane[::2, ::2], plane[1::2, ::2], dtype=np.uint16)
+        total += plane[::2, 1::2]
+        total += plane[1::2, 1::2]
+        return ((total + 2) // 4).astype(np.uint8)
+
+    chroma = half(uv.reshape(uv.shape[0], -1, 2))
+    return half(y), chroma.reshape(uv.shape[0] // 2, -1)
 
 
 def _number(value, digits: int = 4):
@@ -1051,8 +1075,7 @@ def replay(root: Path, route: str, set_key: str, *, device: str = 'cuda', packag
     if not segments:
         raise SimulationError(409, 'no_logs', f'The logs of {route} do not say when the frames of its video came.')
     size = _video_size(videos[segments[0]])
-    reduce = size == FULL_SIZE
-    width, height = FRAME_SIZE if reduce else size
+    width, height = FRAME_SIZE if size == FULL_SIZE else size
 
     taken = car.vision.apply_settings(files.settings)
     finder = OneNetwork(files.finder, device)
@@ -1088,7 +1111,11 @@ def replay(root: Path, route: str, set_key: str, *, device: str = 'cuda', packag
     video_sha: list[list] = []
     for position, segment in enumerate(segments):
         times = logs['frames'][segment]
-        for index, data in enumerate(_decode(videos[segment], width, height, reduce=reduce, device=device)):
+        source_size = size if not position else _video_size(videos[segment])
+        if source_size not in ((width, height), FULL_SIZE):
+            raise SimulationError(409, 'video_size', 'The camera resolution changed during the drive.')
+        sw, sh = source_size
+        for index, data in enumerate(_decode(videos[segment], sw, sh, device=device)):
             now_ns = times[index] if index < len(times) else None
             if now_ns is None:
                 continue
@@ -1132,10 +1159,14 @@ def replay(root: Path, route: str, set_key: str, *, device: str = 'cuda', packag
             if last is not None:
                 speed_vision.gps(car.country.GpsFix(last[0] * 1e-9, *last[1:5]), last[5])
 
-            y, uv = car.vision.nv12_planes(np.frombuffer(data, dtype=np.uint8), width, height, width, width * height)
+            y, uv = car.vision.nv12_planes(np.frombuffer(data, dtype=np.uint8), sw, sh, sw, sw * sh)
+            full = None
+            if source_size == FULL_SIZE:
+                full = (y, uv)
+                y, uv = _half_nv12(y, uv)
             if brain_network is not None:
                 brain_network.given = None
-            sent = speed_vision.frame(now, y, uv)
+            sent = speed_vision.frame(now, y, uv, full)
             row = len(frames['t_ns'])
             frames['t_ns'].append(int(now_ns))
             frames['segment'].append(segment)

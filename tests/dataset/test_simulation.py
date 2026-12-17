@@ -512,15 +512,45 @@ class Loop:
         return {'speedLimit': 50 / 3.6, 'signRead': bool(self.signs), 'modelName': 'fake', 'rawSignSeen': bool(self.signs)}
 
 
-def test_a_replay_gives_the_loop_what_speedvisiond_gets_in_its_order(tmp_path, monkeypatch):
+def test_replay_reads_standard_messages_with_the_recording_build(tmp_path, monkeypatch):
+    from nnslr_tools import drive_extract, drive_logs
+    path = tmp_path / 'rlog'
+    path.write_bytes(b'log')
+    monkeypatch.delenv(drive_logs.SCHEMA_ENV, raising=False)
+    monkeypatch.setattr(drive_extract, 'build_commit', lambda data, cereal, car: 'a' * 40)
+    monkeypatch.setattr(drive_logs, 'build_schema', lambda commit: tmp_path / commit)
+    seen = []
+    def messages(path, cereal, car, data):
+        seen.append((cereal, car, data))
+        return iter(())
+    monkeypatch.setattr(drive_extract, '_messages', messages)
+    simulation._read_log((str(path), str(tmp_path)))
+    assert seen == [(tmp_path / ('a' * 40), tmp_path / ('a' * 40), b'log')]
+
+
+@pytest.mark.parametrize('hd', [False, True])
+def test_a_replay_gives_the_loop_what_speedvisiond_gets_in_its_order(tmp_path, monkeypatch, hd):
     import numpy as np
 
-    from nnslr_tools import road_type_signs
+    from nnslr_tools import media, road_type_signs
     width, height = 16, 16
+    monkeypatch.setattr(media, 'FULL_SIZE', (32, 32))
+    monkeypatch.setattr(media, 'FRAME_SIZE', (16, 16))
     loops = []
 
+    class CheckPlanes(Loop):
+        def frame(self, now, y, uv, full=None):
+            assert y.shape == (16, 16) and uv.shape == (8, 16)
+            if hd:
+                assert full[0].shape == (32, 32) and full[1].shape == (16, 32)
+                assert tuple(full[1][0, :4]) == (10, 220, 20, 230)
+                assert tuple(uv[0, :2]) == (15, 225)
+            else:
+                assert full is None
+            return super().frame(now, y, uv, full)
+
     def speed_vision(*args, **kwargs):
-        loops.append(Loop())
+        loops.append(CheckPlanes())
         return loops[-1]
 
     fix = lambda time, latitude, longitude, accuracy, valid: SimpleNamespace(time=time, valid=valid)  # noqa: E731
@@ -536,7 +566,7 @@ def test_a_replay_gives_the_loop_what_speedvisiond_gets_in_its_order(tmp_path, m
     monkeypatch.setattr(simulation, 'code_hashes', lambda package=None: {'pipeline.py': 'c'})
     monkeypatch.setattr(simulation, 'OneNetwork', lambda path, device: None)
     monkeypatch.setattr(road_type_signs, '_videos', lambda root, route: {0: tmp_path / 'fcamera.hevc'})
-    monkeypatch.setattr(road_type_signs, '_video_size', lambda video: (width, height))
+    monkeypatch.setattr(road_type_signs, '_video_size', lambda video: media.FULL_SIZE if hd else (width, height))
     monkeypatch.setattr(road_type_signs, '_video_stamp', lambda videos: [[0, 1, 2]])
     (tmp_path / 'fcamera.hevc').write_bytes(b'video')
     second = 1_000_000_000
@@ -553,9 +583,9 @@ def test_a_replay_gives_the_loop_what_speedvisiond_gets_in_its_order(tmp_path, m
                 (10 * second + 180_000_000, 47.0, 8.0, 5.0, True, 333)],
         'frames': {0: times}, 'files': [[0, 'rlog', 'b' * 64], [1, 'qlog', 'c' * 64]]})
 
-    def decode(video, w, h, *, reduce, device):
+    def decode(video, w, h, *, device):
         for index in range(10):
-            yield bytes([index]) * (w * h * 3 // 2)
+            yield bytes([index]) * (w * h) + bytes([10, 220, 20, 230]) * (w * h // 8)
 
     monkeypatch.setattr(simulation, '_decode', decode)
     made = simulation.replay(tmp_path, ROUTE, 'car', device='cpu', log=lambda text: None)
@@ -627,7 +657,7 @@ def test_a_replay_names_the_road_type_on_the_memory_of_the_cars_brain_at_each_of
     monkeypatch.setattr(simulation, 'read_logs', lambda root, route, workers=None: {
         'car': [], 'enabled': [], 'motion': [], 'radar': [], 'gps': [],
         'frames': {0: [10 * second + 50_000_000 * index for index in range(10)]}, 'files': []})
-    monkeypatch.setattr(simulation, '_decode', lambda video, w, h, *, reduce, device: (
+    monkeypatch.setattr(simulation, '_decode', lambda video, w, h, *, device: (
         bytes([index]) * (w * h * 3 // 2) for index in range(10)))
     without = simulation.replay(tmp_path, ROUTE, 'car', device='cpu', log=lambda text: None)
     assert 'brain_type' not in without and 'brain_type_head' not in without
@@ -721,7 +751,7 @@ def test_a_replay_gives_the_loop_the_maps_limit_unless_it_is_without_the_map(tmp
         'map': [(10 * second - 9_000_000, 50 / 3.6, True), (10 * second - 2_000_000, 80 / 3.6, True),
                 (10 * second + 180_000_000, 0.0, False)],
         'frames': {0: times}, 'files': [[0, 'rlog', 'b' * 64]]})
-    monkeypatch.setattr(simulation, '_decode', lambda video, w, h, *, reduce, device: (
+    monkeypatch.setattr(simulation, '_decode', lambda video, w, h, *, device: (
         bytes([index]) * (w * h * 3 // 2) for index in range(6)))
     made = simulation.replay(tmp_path, ROUTE, 'car', device='cpu', no_map=no_map, log=lambda text: None)
     (loop,) = loops
