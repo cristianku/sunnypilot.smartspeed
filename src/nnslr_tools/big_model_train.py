@@ -25,13 +25,18 @@ def verified(path: Path, digest: str) -> Path:
 def checkpoint(root: Path, key: str, local: dict) -> Path:
     if key in local:
         run = local[key]
-        return verified(root / 'big_model/runs' / key / bm.OUTPUT[run['task']], run['sha256'])
-    _, digest = bm.CATALOG[key]
+        name = bm.artifact_name(run['task'], run.get('student_base', 'fresh'))
+        return verified(root / 'big_model/runs' / key / name, run['sha256'])
+    if key in bm.SMALL:
+        _, digest = bm.SMALL[key]
+        url = f'{bm.SMALL_BUCKET}/{digest}'
+    else:
+        _, digest = bm.CATALOG[key]
+        url = f'{bm.REPOSITORY}/resolve/{bm.REVISION}/{key}/{bm.OUTPUT["tune"]}'
     path = root / 'big_model/sources' / (digest + '.onnx')
     if path.is_file():
         return verified(path, digest)
     path.parent.mkdir(parents=True, exist_ok=True)
-    url = f'{bm.REPOSITORY}/resolve/{bm.REVISION}/{key}/{bm.OUTPUT["tune"]}'
     temporary = path.with_suffix('.part')
     try:
         with urllib.request.urlopen(url, timeout=90) as response, temporary.open('wb') as out:
@@ -216,27 +221,35 @@ def dense_policy(policies):
     return make_dense_queue(policies)
 
 
-def load_models(source: Path, student: Path | None, tune: bool):
+def split_model(source: Path):
     import onnx
-    import torch
-    from supervised.big_model import OnnxModule
-    from supervised.checkpoints import model_weights, torch_load
-    from supervised.model import Supercombo, SupercomboConfig, VisionConfig
-    from supervised.model_for_inference import ORTSupercomboForInference
     from supervised.onnx_helpers import split_queue_supercombo
 
     original = onnx.load(source, load_external_data=False)
     try:
         vision, policies = split_queue_supercombo(original)
-        policies = dense_policy(policies)
+        return vision, dense_policy(policies)
     except (KeyError, ValueError, IndexError, StopIteration) as exc:
         raise ValueError(f'This checkpoint is not compatible with Distill’s queue interface: {exc}') from exc
-    del original
+
+
+def gpu_reference(vision, policies):
+    from supervised.model_for_inference import ORTSupercomboForInference
+
     teacher = ORTSupercomboForInference(vision, policies, providers=['CUDAExecutionProvider'])
     for session in (teacher.vision_session, teacher.policies_session):
         if 'CUDAExecutionProvider' not in session.get_providers():
             raise RuntimeError('ONNX Runtime could not load CUDA. A V100 is required.')
         session.disable_fallback()
+    return teacher
+
+
+def load_models(source: Path, student: Path | None, tune: bool):
+    import torch
+    from supervised.big_model import OnnxModule
+
+    vision, policies = split_model(source)
+    teacher = gpu_reference(vision, policies)
     if ((teacher.history_len, teacher.temporal_len, teacher.feature_shape) != (9, 33, (32, 512))
             or any(tuple(i.shape[1:]) != (12, 128, 256) for i in teacher.vision_inputs.values())):
         raise ValueError('Incompatible history or feature shape for the Distill dataset.')
@@ -248,7 +261,15 @@ def load_models(source: Path, student: Path | None, tune: bool):
         model = OnnxModule(policies)
         for key, param in model.params.items():
             param.requires_grad_(model.initializer_names[key] in names)
+    elif student and student.suffix == '.onnx':
+        from nnslr_tools.small_model import SmallStudent
+
+        vision, policies = split_model(student)
+        model = SmallStudent(vision, policies, gpu_reference(vision, policies))
     else:
+        from supervised.checkpoints import model_weights, torch_load
+        from supervised.model import Supercombo, SupercomboConfig, VisionConfig
+
         model = Supercombo(SupercomboConfig(vision=VisionConfig(pretrained=student is None)))
         if student:
             model.load_state_dict(model_weights(torch_load(student)), strict=True)
@@ -260,17 +281,21 @@ def save_policy(source: Path, model, destination: Path) -> None:
     import numpy as np
     import onnx
 
+    from nnslr_tools.small_model import SmallStudent
+
     original = onnx.load(source, load_external_data=False)
     tensors = {t.name: t for t in original.graph.initializer}
-    for key, param in model.params.items():
-        if not param.requires_grad:
-            continue
-        name = model.initializer_names[key]
-        tensor = tensors[name]
-        value = param.detach().cpu().numpy().astype(onnx.helper.tensor_dtype_to_np_dtype(tensor.data_type))
-        if list(value.shape) != list(tensor.dims) or not np.isfinite(value).all():
-            raise ValueError(f'Invalid policy weight: {name}')
-        tensor.CopyFrom(onnx.numpy_helper.from_array(value, name))
+    modules = (model.vision, model.policies) if isinstance(model, SmallStudent) else (model,)
+    for module in modules:
+        for key, param in module.params.items():
+            if not param.requires_grad:
+                continue
+            name = module.initializer_names[key]
+            tensor = tensors[name]
+            value = param.detach().cpu().numpy().astype(onnx.helper.tensor_dtype_to_np_dtype(tensor.data_type))
+            if list(value.shape) != list(tensor.dims) or not np.isfinite(value).all():
+                raise ValueError(f'Invalid model weight: {name}')
+            tensor.CopyFrom(onnx.numpy_helper.from_array(value, name))
     onnx.checker.check_model(original)
     temporary = destination.with_suffix('.tmp')
     onnx.save(original, temporary)
@@ -326,13 +351,22 @@ def batch_loss(teacher, model, inputs, targets, *, tune: bool, check: bool):
         # Preserve the other channels and regularize changes to the original acceleration.
         anchor = F.mse_loss(action, reference)
     else:
+        from nnslr_tools.small_model import SmallStudent, driving_loss
+
         # Distill's supervised action loss takes a prefix. Keep the lateral target only:
         # the recording must never replace Smart Speed as the longitudinal teacher.
         auxiliary = {key: val for key, val in targets.items() if not key.startswith('smart_')}
         auxiliary['action'] = targets['action'][..., :1]
-        with torch.autocast('cuda', dtype=torch.float16):
+        if isinstance(model, SmallStudent):
             prediction = model(gpu(inputs))
-            anchor, _ = loss_fn(prediction, gpu(auxiliary), gpu(answer), loss_weights_for(teacher))
+            if check:
+                model.check_actions(inputs, prediction['action'])
+            anchor = driving_loss(prediction, gpu({k: v for k, v in auxiliary.items() if k != 'imgs'}),
+                                  gpu({k: v for k, v in answer.items() if k != 'hidden_state'}), loss_weights_for(teacher))
+        else:
+            with torch.autocast('cuda', dtype=torch.float16):
+                prediction = model(gpu(inputs))
+                anchor, _ = loss_fn(prediction, gpu(auxiliary), gpu(answer), loss_weights_for(teacher))
         action = prediction['action'].float()
 
     speed_loss, error = smart_loss(action, targets)
@@ -344,6 +378,8 @@ def train(directory: Path, source: Path, student: Path | None, options: dict, da
     from supervised.checkpoints import atomic_torch_save
     from supervised.dataset import Comma5kDataset, DatasetConfig
 
+    from nnslr_tools.small_model import SmallStudent
+
     task = options['big_task']
     tune = task == 'tune'
     steps = int(options['big_steps'])
@@ -352,10 +388,11 @@ def train(directory: Path, source: Path, student: Path | None, options: dict, da
         raise ValueError('No training segments in the Distill split.')
     batches = smart_batches(dataset, snapshot)
     teacher, model = load_models(source, student, tune)
+    small = isinstance(model, SmallStudent)
     parameters = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(parameters, lr=1e-5 if tune else 3e-4, weight_decay=1e-3, fused=True)
-    scaler = torch.amp.GradScaler('cuda', enabled=not tune)
-    label = 'Fine-tune the action policy' if tune else 'Distill the student'
+    optimizer = torch.optim.AdamW(parameters, lr=1e-5 if tune or small else 3e-4, weight_decay=1e-3, fused=True)
+    scaler = torch.amp.GradScaler('cuda', enabled=not (tune or small))
+    label = 'Fine-tune the action policy' if tune else ('Distill the Small Model' if small else 'Distill the student')
     print(f'== 2/3 {label} ==')
     step = empty = overflows = 0
     with (directory / 'metrics.jsonl').open('x') as metrics:
@@ -374,7 +411,7 @@ def train(directory: Path, source: Path, student: Path | None, options: dict, da
                 raise ValueError('Non-finite training loss.')
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=tune)
+            torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=not scaler.is_enabled())
             scale = scaler.get_scale()
             scaler.step(optimizer)
             scaler.update()
@@ -391,11 +428,12 @@ def train(directory: Path, source: Path, student: Path | None, options: dict, da
             if step == 1 or step % 10 == 0 or step == steps:
                 print(text)
     print('== 3/3 Save the weights ==')
-    output = directory / bm.OUTPUT[task]
-    if tune:
-        save_policy(source, model, output)
+    if small:
+        save_policy(student, model, directory / bm.SMALL_OUTPUT)
+    elif tune:
+        save_policy(source, model, directory / bm.OUTPUT[task])
     else:
-        atomic_torch_save({name: p.detach().cpu() for name, p in model.state_dict().items()}, output)
+        atomic_torch_save({name: p.detach().cpu() for name, p in model.state_dict().items()}, directory / bm.OUTPUT[task])
     return value
 
 
@@ -421,16 +459,25 @@ def main() -> None:
     local = bm.runs(root)
     key, task, student = options['big_source'], options['big_task'], options['big_student']
     base = local[key]['base'] if key in local else key
+    student_base = bm.student_base(student, local)
     print(f'== 1/3 Check {bm.CATALOG[base][0]} and the recordings ==')
     snapshot = speed_snapshot(root, options)
     provenance = {'brain': snapshot['brain'], 'brain_sha256': snapshot['brain_sha256'],
-                  'speeds_sha256': options['big_speeds'], 'split': snapshot['split'], 'sign_networks': snapshot['sign_networks']}
+                  'speeds_sha256': options['big_speeds'], 'split': snapshot['split'], 'sign_networks': snapshot['sign_networks'],
+                  'source_sha256': local[key]['sha256'] if key in local else bm.CATALOG[key][1]}
+    if task == 'distill':
+        provenance.update(student=student, student_base=student_base)
+        if student_base in bm.SMALL:
+            title, digest = bm.SMALL[student_base]
+            print(f'Small Model: {title} · {student_base}')
+            provenance.update(student_base_sha256=digest, student_sha256=digest)
+        if student in local:
+            provenance['student_sha256'] = local[student]['sha256']
     print(f"Smart Speed teacher: {snapshot['brain']} · {snapshot['rate_hz']} Hz")
     segments = {key: item for key, item in bm.segments(root).items() if key in snapshot['rows']}
     if not segments:
         raise ValueError('No localized dashcam segments with Smart Speed targets.')
-    write_run_info(directory / 'run.json', {**options, **provenance, 'segments': sorted(segments), 'revision': bm.REVISION,
-                                            'source_sha256': local[key]['sha256'] if key in local else bm.CATALOG[key][1]})
+    write_run_info(directory / 'run.json', {**options, **provenance, 'segments': sorted(segments), 'revision': bm.REVISION})
     print(f'{task}: {key}, student: {student}, {len(segments)} segments, '
           f'{options["big_steps"]} steps, batch {options["big_batch"]}')
     with TemporaryDirectory(dir=root / 'tmp') as temp:
@@ -442,7 +489,7 @@ def main() -> None:
         **provenance,
         'task': task, 'base': base, 'source': key, 'batch': int(options['big_batch']),
         'steps': int(options['big_steps']), 'loss': loss,
-        'finished': datetime.now(UTC).isoformat(), 'sha256': sha256_of(directory / bm.OUTPUT[task])})
+        'finished': datetime.now(UTC).isoformat(), 'sha256': sha256_of(directory / bm.artifact_name(task, student_base))})
 
 
 if __name__ == '__main__':

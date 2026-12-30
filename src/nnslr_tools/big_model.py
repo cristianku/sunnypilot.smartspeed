@@ -19,6 +19,16 @@ BRAIN = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}-brain(?:-[a-zA-Z0-9_-]+
 SHA = re.compile('[0-9a-f]{64}')
 JOB = re.compile(r'[0-9]{8}-[0-9]{6}-train_big_model')
 OUTPUT = {'tune': 'big_driving_supercombo.onnx', 'distill': 'supercombo.pt'}
+SMALL_OUTPUT = 'driving_supercombo.onnx'
+SMALL_BUCKET = 'https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256'
+# commaai/openpilot revision -> name and LFS oid of openpilot/selfdrive/modeld/models/driving_supercombo.onnx.
+# Scarab is the rename of Crumbly Cheddar (identical tensors). Earlier plan-only models lack the action head.
+SMALL = {
+    '64dce15d2592b306701995c1ab32ed09e2802be0': ('Scarab (Crumbly Cheddar) · 14 Dec 2026', '586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c'),
+    'e170f08049b4d91f595a0a11378b0cf030f3afb1': ('Smoked Cheddar · 24 Nov 2026', '1fde7dcba06458495ceefed58cc62757ffa236972eb38446540208704d4c3716'),
+    'b3ab22efe1be5d6c0ad46503f0985b26f8b7a36f': ('Sharp Cheddar · 17 Nov 2026', '350a47ea36e554fb71634c7361b2c2a2a3da07ecb211a4c6cff3d2c3013d1d82'),
+    '875a6b7e1e59a76e1c5d9972371564a4feb1deb9': ('Cheddar · 5 Nov 2026', '5520d198bbbe2736b7fbbc432c2d7a97e306db74214aa1677fed70521b9b9eb4'),
+}
 REPOSITORY = 'https://huggingface.co/commaai/openpilot_driving_models'
 REVISION = '579406b426fe1f98066f27a5463522ea980f9087'
 # Checkpoint, sunnypilot Chestnut catalog name/date, Hugging Face LFS SHA-256 at REVISION.
@@ -142,6 +152,22 @@ def brains(root: Path) -> list[dict]:
     return sorted(choices, key=lambda item: not item['in_use'])
 
 
+def artifact_name(task: str, student_base: str = 'fresh') -> str:
+    if student_base == 'fresh':  # Includes ConvNeXt results from before the Small Model picker.
+        return OUTPUT[task]
+    if task != 'distill' or student_base not in SMALL:
+        raise ValueError('Invalid Small Model for this task.')
+    return SMALL_OUTPUT
+
+
+def student_base(key: str, local: dict) -> str:
+    if key == 'fresh' or key in SMALL:
+        return key
+    if local.get(key, {}).get('task') == 'distill':
+        return local[key].get('student_base', 'fresh')
+    raise ValueError('Choose an original Small Model, a new student or a finished student for distillation.')
+
+
 def runs(root: Path) -> dict[str, dict]:
     """Only complete local artifacts. The worker writes result.json last, atomically."""
     found = {}
@@ -151,7 +177,14 @@ def runs(root: Path) -> dict[str, dict]:
             continue
         try:
             info = json.loads(path.read_text())
-            artifact = path.parent / OUTPUT[info['task']]
+            student = info.get('student_base', 'fresh')
+            artifact = path.parent / artifact_name(info['task'], student)
+            if student in SMALL:
+                digest = SMALL[student][1]
+                if (info['student_base_sha256'] != digest or not SHA.fullmatch(info['student_sha256'])
+                        or (info['student'] == student and info['student_sha256'] != digest)
+                        or (info['student'] != student and not JOB.fullmatch(info['student']))):
+                    continue
             if (info['base'] in CATALOG and artifact.is_file() and not artifact.is_symlink()
                     and artifact.stat().st_size and SHA.fullmatch(info['sha256'])
                     and BRAIN.fullmatch(info['brain']) and SHA.fullmatch(info['brain_sha256'])
@@ -160,7 +193,7 @@ def runs(root: Path) -> dict[str, dict]:
                     and info['batch'] in (1, 2, 4, 8) and isinstance(info['steps'], int)
                     and math.isfinite(info['loss']) and isinstance(info['finished'], str)):
                 found[run] = info
-        except (OSError, KeyError, TypeError, ValueError):
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
             continue
     return found
 
@@ -168,8 +201,10 @@ def runs(root: Path) -> dict[str, dict]:
 def choices(root: Path) -> dict:
     sources = [{'key': key, 'title': title, 'url': f'{REPOSITORY}/blob/{REVISION}/{key}/{OUTPUT["tune"]}'}
                for key, (title, _) in CATALOG.items()]
-    return {'sources': sources, 'brains': brains(root), 'segments': len(segments(root)), 'runs': [
+    students = [{'key': key, 'title': title, 'sha256': digest} for key, (title, digest) in SMALL.items()]
+    return {'sources': sources, 'students': students, 'brains': brains(root), 'segments': len(segments(root)), 'runs': [
         {'key': key, 'title': CATALOG[item['base']][0], 'task': item['task'], 'steps': item['steps'],
+         'student_base': item.get('student_base', 'fresh'), 'student': item.get('student', 'fresh'),
          'brain': item['brain'], 'speeds': item['speeds_sha256'],
          'source': item['source'], 'batch': item['batch'], 'loss': item['loss'], 'finished': item['finished']}
         for key, item in runs(root).items()]}
@@ -193,7 +228,9 @@ def validate(root: Path, options: dict, action: str = 'train_big_model') -> str:
     local = runs(root)
     if source not in CATALOG and local.get(source, {}).get('task') != 'tune':
         raise ValueError('Choose a catalog model or a finished Big Model.')
-    if student != 'fresh' and (task != 'distill' or local.get(student, {}).get('task') != 'distill'):
-        raise ValueError('Choose a finished student for distillation.')
+    if task == 'tune' and student != 'fresh':
+        raise ValueError('Only Distill takes a student.')
+    small = student_base(student, local)
     base = source if source in CATALOG else local[source]['base']
-    return ('Fine-tune ' if task == 'tune' else 'Distill from ') + CATALOG[base][0].split(' · ')[0]
+    label = ('Fine-tune ' if task == 'tune' else 'Distill from ') + CATALOG[base][0].split(' · ')[0]
+    return label + (' → ' + SMALL[small][0].split(' · ')[0] if small in SMALL else '')

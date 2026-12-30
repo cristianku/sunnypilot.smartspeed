@@ -22,6 +22,7 @@ from nnslr_tools import drive_review, job_progress, localized, panel
 from nnslr_tools.manifest import sha256_of
 
 SOURCE = next(iter(bm.CATALOG))
+SMALL = next(iter(bm.SMALL))
 BRAIN = '2026-12-11_0837-brain-s0'
 OPTIONS = {'big_task': 'tune', 'big_source': SOURCE, 'big_steps': '100', 'big_batch': '2', 'big_student': 'fresh',
            'big_brain': BRAIN}
@@ -121,6 +122,7 @@ def test_inventory_excludes_assisted_drives_holdout_and_incomplete_segments(serv
     assert status == 200 and data['segments'] == 8 and data['runs'] == []
     assert data['brains'][0]['key'] == BRAIN and data['brains'][0]['speeds'] == options(root)['big_speeds']
     assert data['sources'][0]['key'] == SOURCE and bm.REVISION in data['sources'][0]['url']
+    assert {s['key']: s['sha256'] for s in data['students']} == {k: v[1] for k, v in bm.SMALL.items()}
     segments = bm.segments(root)
     worker.link_dataset(tmp_path / 'linked', segments)
     assert len(segments) == 8
@@ -131,7 +133,8 @@ def test_inventory_excludes_assisted_drives_holdout_and_incomplete_segments(serv
         assert (linked / 'localizer.safetensors').samefile(track / 'localizer.safetensors')
 
 
-@pytest.mark.parametrize('task,source,student', [('tune', SOURCE, 'fresh'), ('distill', TUNED, STUDENT)])
+@pytest.mark.parametrize('task,source,student', [('tune', SOURCE, 'fresh'), ('distill', TUNED, STUDENT),
+                                                 ('distill', TUNED, SMALL)])
 def test_start_over_http_preserves_choices_and_reserves_one_gpu(served, task, source, student):
     service = served.app.panel
     result(service.root, TUNED, 'tune', SOURCE)
@@ -146,7 +149,8 @@ def test_start_over_http_preserves_choices_and_reserves_one_gpu(served, task, so
     while (record := service.jobs()[0])['state'] == 'running' and time.monotonic() < deadline:
         time.sleep(.02)
     assert record['state'] == 'ok' and record['gpus'] == [1]
-    assert record['label'] == ('Fine-tune Impala v1.2' if task == 'tune' else 'Distill from Impala v1.2')
+    expected = 'Fine-tune Impala v1.2' if task == 'tune' else 'Distill from Impala v1.2'
+    assert record['label'] == expected + (' → Scarab (Crumbly Cheddar)' if student == SMALL else '')
     assert (f'fake -u -m nnslr_tools.big_model_train {source} {task} 100 2 {student} {BRAIN} '
             f'{body["big_speeds"]} gpu=1 index=1') in service.log(job, 0)['text']
 
@@ -175,7 +179,10 @@ def test_finished_brain_then_prepare_before_training(served):
 def test_no_defaults_or_arbitrary_paths_and_no_cpu_fallback(served, monkeypatch):
     body = options(served.app.panel.root)
     for change in ({'big_source': '../runs'}, {'big_steps': 100}, {'big_task': 'other'}, {'dry': True},
-                   {'big_batch': '0'}, {'big_steps': '100001'}, {'big_student': TUNED}, {'big_student': None}):
+                   {'big_batch': '0'}, {'big_steps': '100001'}, {'big_student': TUNED}, {'big_student': None},
+                   {'big_student': SMALL}, {'big_source': SMALL}, {'big_task': 'distill', 'big_student': SOURCE},
+                   {'big_task': 'distill', 'big_student': '../student.onnx'},
+                   {'big_task': 'distill', 'big_student': 'a' * 40}):
         assert served.request('POST', RUN, body={**body, **change})[0] == 400
     assert served.request('POST', RUN, body={})[0] == 400
     assert served.request('POST', '/api/panel/run/train_brain', body=OPTIONS)[0] == 400
@@ -206,10 +213,11 @@ def test_stop_after_restart_and_no_second_launch(served, monkeypatch):
     assert not bm.runs(service.root)
 
 
-def test_download_pinned_verified_and_reused(tmp_path, monkeypatch):
+@pytest.mark.parametrize('key', [SOURCE, SMALL])
+def test_download_pinned_verified_and_reused(tmp_path, monkeypatch, key):
     content = b'public weights'
     digest = hashlib.sha256(content).hexdigest()
-    monkeypatch.setitem(bm.CATALOG, SOURCE, ('Fixture', digest))
+    monkeypatch.setitem(bm.SMALL if key == SMALL else bm.CATALOG, key, ('Fixture', digest))
     downloads = []
     progress = []
 
@@ -222,12 +230,14 @@ def test_download_pinned_verified_and_reused(tmp_path, monkeypatch):
     monkeypatch.setattr(worker.urllib.request, 'urlopen', get)
     monkeypatch.setattr(worker, 'report', lambda *args: progress.append(args))
     with pytest.raises(ValueError, match='Checksum'):
-        worker.checkpoint(tmp_path, SOURCE, {})
+        worker.checkpoint(tmp_path, key, {})
     assert not list((tmp_path / 'big_model/sources').iterdir())
-    path = worker.checkpoint(tmp_path, SOURCE, {})
-    assert worker.checkpoint(tmp_path, SOURCE, {}) == path
+    path = worker.checkpoint(tmp_path, key, {})
+    assert worker.checkpoint(tmp_path, key, {}) == path
     assert path.read_bytes() == content and progress[-1][1:3] == (len(content), len(content))
-    assert downloads == [f'{bm.REPOSITORY}/resolve/{bm.REVISION}/{SOURCE}/big_driving_supercombo.onnx'] * 2
+    expected = (f'{bm.SMALL_BUCKET}/{digest}' if key == SMALL else
+                f'{bm.REPOSITORY}/resolve/{bm.REVISION}/{SOURCE}/big_driving_supercombo.onnx')
+    assert downloads == [expected] * 2
 
 
 def test_corrupt_and_unfinished_results_cannot_supply_weights(served):
@@ -256,6 +266,9 @@ def test_worker_chains_fine_tune_and_distill_and_keeps_only_complete_artifacts(s
     digest = hashlib.sha256(b'catalog').hexdigest()
     monkeypatch.setitem(bm.CATALOG, SOURCE, ('Fixture', digest))
     (cache / (digest + '.onnx')).write_bytes(b'catalog')
+    small_digest = hashlib.sha256(b'small').hexdigest()
+    monkeypatch.setitem(bm.SMALL, SMALL, ('Small fixture', small_digest))
+    (cache / (small_digest + '.onnx')).write_bytes(b'small')
     inputs = []
 
     def fake_worker(directory, source, student, options, data, snapshot):
@@ -263,6 +276,9 @@ def test_worker_chains_fine_tune_and_distill_and_keeps_only_complete_artifacts(s
         assert snapshot['brain'] == BRAIN and len(snapshot['rows']) == 1
         inputs.append((source.read_bytes(), student.read_bytes() if student else None))
         task = options['big_task']
+        if student and student.suffix == '.onnx':
+            (directory / 'driving_supercombo.onnx').write_bytes(student.read_bytes() + b'-updated')
+            return .25
         (directory / bm.OUTPUT[task]).write_bytes(task.encode())
         if student:
             raise InterruptedError
@@ -283,6 +299,22 @@ def test_worker_chains_fine_tune_and_distill_and_keeps_only_complete_artifacts(s
     assert [r['key'] for r in results] == [STUDENT, TUNED]
     assert results[0]['source'] == TUNED and results[0]['batch'] == 4 and results[0]['loss'] == .375
     assert results[0]['brain'] == BRAIN and results[0]['speeds'] == options(root)['big_speeds']
+    first = '20261230-130100-train_big_model'
+    second = '20261230-130200-train_big_model'
+    run(first, 'distill', TUNED, SMALL)
+    run(second, 'distill', SOURCE, first)
+    assert inputs[-2:] == [(b'tune', b'small'), (b'catalog', b'small-updated')]
+    runs = bm.runs(root)
+    assert runs[second]['student'] == first and runs[second]['student_sha256'] == runs[first]['sha256']
+    assert runs[second]['student_base'] == SMALL and runs[second]['student_base_sha256'] == small_digest
+    assert bm.choices(root)['runs'][0]['student_base'] == SMALL
+    artifact = worker.checkpoint(root, second, runs)
+    assert artifact.read_bytes() == b'small-updated-updated'
+    (artifact.parent / 'result.json').write_text(json.dumps({**runs[second], 'student_base_sha256': '0' * 64}))
+    assert second not in bm.runs(root)
+    worker.checkpoint(root, first, runs).write_bytes(b'overwritten')
+    with pytest.raises(ValueError, match='Checksum'):
+        worker.checkpoint(root, first, runs)
     assert not list((root / 'tmp').iterdir())
 
 

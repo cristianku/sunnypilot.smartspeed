@@ -17,10 +17,11 @@ interface Brain {
 }
 interface Result {
   key: string; title: string; task: Task; steps: number; loss: number; finished: string; source: string; batch: number;
-  brain: string; speeds: string;
+  brain: string; speeds: string; student_base: string;
 }
 interface Inventory {
   sources: (PickerOption & {url: string})[];
+  students: PickerOption[];
   brains: Brain[];
   segments: number;
   runs: Result[];
@@ -34,7 +35,7 @@ const batch = ref('4');
 const steps = ref('1000');
 const storageKey = 'nnslr-big-model-checkpoint';
 const selected = ref(readLocal(storageKey, ''));
-const student = ref('fresh');
+const student = ref(readLocal('nnslr-big-model-student', ''));
 const brain = ref('');
 const inventory = ref<Inventory | null>(null);
 const teacher = computed(() => inventory.value?.brains.find(item => item.key === brain.value));
@@ -45,20 +46,33 @@ const brains = computed(() => (inventory.value?.brains ?? []).map(item => ({
 const error = ref('');
 const running = computed(() => props.job?.state === 'running');
 const sourceUrl = computed(() => inventory.value?.sources.find(row => row.key === selected.value)?.url);
+function studentName(base: string): string {
+  return inventory.value?.students.find(row => row.key === base)?.title.split(/ · | \(/)[0] ?? 'ConvNeXt Pico';
+}
+const chosenBase = computed(() => inventory.value?.runs.find(run => run.key === student.value)?.student_base ?? student.value);
+const small = computed(() => chosenBase.value !== 'fresh');
 function previous(kind: Task): PickerOption[] {
   return (inventory.value?.runs ?? []).filter(run => run.task === kind).map(run => ({
-    key: run.key, title: run.title.split(' · ')[0] + ' · ' + isoWhen(run.finished),
-    sub: plural(run.steps, 'step') + ' · ' + run.brain, badge: kind === 'tune' ? 'Fine-tuned' : 'Student',
+    key: run.key, title: (kind === 'tune' ? run.title.split(' · ')[0] : studentName(run.student_base)) + ' · ' + isoWhen(run.finished),
+    sub: (kind === 'distill' ? `From ${run.title.split(' · ')[0]} · ` : '') + plural(run.steps, 'step') + ' · ' + run.brain,
+    badge: kind === 'tune' ? 'Fine-tuned' : 'Student',
   }));
 }
 const models = computed(() => [...previous('tune'), ...(inventory.value?.sources ?? [])]);
-const students = computed(() => [{key: 'fresh', title: 'New student', sub: 'ConvNeXt Pico · ImageNet'}, ...previous('distill')]);
+const students = computed(() => [
+  ...(inventory.value?.students ?? []).map(row => ({
+    ...row, short: studentName(row.key), badge: 'comma.ai', sub: 'Original Small Model · ONNX',
+  })),
+  {key: 'fresh', title: 'New student', sub: 'ConvNeXt Pico · ImageNet'},
+  ...previous('distill'),
+]);
 watch(selected, key => writeLocal(storageKey, key));
+watch(student, key => writeLocal('nnslr-big-model-student', key));
 async function load(): Promise<void> {
   error.value = '';
   try {
     const loaded = await api<Inventory>('/api/panel/big-model');
-    if (!loaded.brains) throw new Error('Reload after the Smart Speed service update.');
+    if (!loaded.brains || !loaded.students) throw new Error('Reload after the Smart Speed service update.');
     inventory.value = loaded;
     if (!brain.value) brain.value = loaded.brains[0]?.key ?? '';
     if (brain.value && !teacher.value) {
@@ -70,8 +84,9 @@ async function load(): Promise<void> {
       selected.value = '';
       error.value = 'The selected model is no longer available. Reload to choose another.';
     }
+    if (!student.value) student.value = students.value[0]!.key;
     if (!students.value.some(row => row.key === student.value)) {
-      student.value = 'fresh';
+      student.value = '';
       error.value = 'The selected student is no longer available. Reload to choose another.';
     }
   } catch (e) {
@@ -91,7 +106,7 @@ const actions = computed(() => {
   const reason = missing || (!teacher.value?.speeds ? 'Prepare Smart Speed targets first' :
     invalid.value ? 'Choose 1 to 100,000 steps' : state.reason);
   const model = models.value.find(row => row.key === selected.value)?.title;
-  const label = task.value === 'tune' ? `Fine-tune ${model}` : `Distill from ${model}`;
+  const label = task.value === 'tune' ? `Fine-tune ${model}` : `Distill ${studentName(chosenBase.value)} from ${model}`;
   return {...props.status.actions, train_big_model: {label, allowed: state.allowed && !reason, reason},
     prepare_big_model: {...prepare, reason: preparation, allowed: prepare.allowed && !preparation}};
 });
@@ -108,7 +123,7 @@ function useResult(run: Result): void {
   brain.value = run.brain;
   task.value = run.task;
   selected.value = run.task === 'tune' ? run.key : run.source;
-  student.value = run.task === 'distill' ? run.key : 'fresh';
+  if (run.task === 'distill') student.value = run.key;
   batch.value = String(run.batch);
   steps.value = String(run.steps);
 }
@@ -116,7 +131,7 @@ function useResult(run: Result): void {
 
 <template>
   <section class="card role-card train-section" id="train-big-model" data-role="big-model">
-    <p class="role-what">Train Smart Speed in Brain first. Its chosen speeds teach the Chestnut model when to accelerate or slow down.</p>
+    <p class="role-what">Train Smart Speed in Brain first. Its chosen speeds teach the driving model when to accelerate or slow down.</p>
     <div class="train-slot">
       <JobProgress v-if="job && (running || job.state === 'failed')" :job="job"
                    @details="emit('details', $event)" @stop="emit('stop', $event)"/>
@@ -148,7 +163,9 @@ function useResult(run: Result): void {
             `Replay this Brain on its drives from the ${plural(inventory.segments, 'localized dashcam segment')}.`]]"
                       @run="(_, state) => prepare(state)"/>
           <ActionList v-else :actions="actions" :items="[['train_big_model', task === 'tune'
-            ? 'Follow Smart Speed with vision frozen. Save a new ONNX.' : 'Learn from Smart Speed and the driving teacher. Save student weights.']]"
+            ? 'Follow Smart Speed with vision frozen. Save a new ONNX.' : small
+              ? 'Train the Small Model’s vision and driving policies. Save a new ONNX.'
+              : 'Learn from Smart Speed and the driving teacher. Save PyTorch weights.']]"
             @run="(_, state) => start(state)"/>
           </template>
           <p v-if="job && job.state !== 'failed'" class="last-line">Last: {{ job.label }} · {{ startedWhen(job) }} · {{ JOB_STATE[job.state][0] }} ·
@@ -161,7 +178,7 @@ function useResult(run: Result): void {
               <span class="latest-chev" aria-hidden="true">›</span></summary>
             <ul class="model-list">
               <li v-for="run in inventory.runs" :key="run.key" class="model-head">
-                <span class="latest-what"><span class="latest-name">{{ run.task === 'tune' ? 'Fine-tuned' : 'Student from' }} {{ run.title.split(' · ')[0] }}</span>
+                <span class="latest-what"><span class="latest-name">{{ run.task === 'tune' ? 'Fine-tuned' : `${studentName(run.student_base)} from` }} {{ run.title.split(' · ')[0] }}</span>
                   <span class="latest-text">{{ isoWhen(run.finished) }} · {{ run.brain }} · {{ plural(run.steps, 'step') }} · batch {{ run.batch }} · last loss {{ run.loss.toPrecision(4) }}</span></span>
                 <button class="btn small" :disabled="!inventory.brains.some(b => b.key === run.brain && b.speeds === run.speeds)
                   || (run.task === 'distill' && !models.some(m => m.key === run.source))"
